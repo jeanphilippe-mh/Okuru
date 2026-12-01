@@ -17,9 +17,10 @@ import (
 )
 
 var (
-	errPublicationIsolated = errors.New("publication destination already exists")
-	errPublicationRejected = errors.New("publication failed Redis admission")
-	errPublicationOverdue  = errors.New("publication exceeded archive retention")
+	errPublicationIsolated          = errors.New("publication destination already exists")
+	errPublicationRejected          = errors.New("publication failed Redis admission")
+	errPublicationUnsupportedFormat = errors.New("publication archive format is unsupported")
+	errPublicationOverdue           = errors.New("publication exceeded archive retention")
 )
 
 const journalDirName = ".okuru-publications"
@@ -258,6 +259,11 @@ func (p *UploadPublication) finish(ctx context.Context, dir string) error {
 		}
 		return removePublicationJournal(p.FileID)
 	}
+	// A persisted intent may come from an earlier archive writer. Reject its
+	// format before exposing a file or committing new share metadata.
+	if !ValidFileArchiveFormat(p.Format, p.PasswordID != "") {
+		return p.reject(ctx, errPublicationUnsupportedFormat)
+	}
 	dest := filepath.Join(FILEFOLDER, p.FileID+".zip")
 	if err = os.Link(witness, dest); err != nil {
 		if !os.IsExist(err) {
@@ -293,20 +299,24 @@ func (p *UploadPublication) finish(ctx context.Context, dir string) error {
 	}
 	if code != 1 && code != 2 {
 		if code == -2 || code == -3 {
-			if err = InterruptUploadPublication(ctx, p.Session, p.FileID); err != nil {
-				return err
-			}
-			if err = removeOwnedPublication(p.FileID); err != nil {
-				return err
-			}
-			if err = removePublicationJournal(p.FileID); err != nil {
-				return err
-			}
-			return errPublicationRejected
+			return p.reject(ctx, errPublicationRejected)
 		}
 		return errors.New("publication could not commit")
 	}
 	return removePublicationJournal(p.FileID)
+}
+
+func (p *UploadPublication) reject(ctx context.Context, reason error) error {
+	if err := InterruptUploadPublication(ctx, p.Session, p.FileID); err != nil {
+		return err
+	}
+	if err := removeOwnedPublication(p.FileID); err != nil {
+		return err
+	}
+	if err := removePublicationJournal(p.FileID); err != nil {
+		return err
+	}
+	return reason
 }
 
 func samePublicationFile(a, b string) (bool, error) {
@@ -412,7 +422,8 @@ func ReconcileUploadPublications(ctx context.Context) error {
 		if errors.Is(err, errPublicationOverdue) {
 			continue // The disk worker owns retirement and never requires Redis.
 		}
-		if errors.Is(err, errPublicationIsolated) || errors.Is(err, errPublicationRejected) {
+		if errors.Is(err, errPublicationIsolated) || errors.Is(err, errPublicationRejected) ||
+			errors.Is(err, errPublicationUnsupportedFormat) {
 			log.WithField("archive", p.FileID).Warn(err.Error())
 			continue
 		}
