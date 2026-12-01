@@ -18,7 +18,7 @@ An exhausted but unexpired archive can still be confirmed for deletion without r
 
 Authorization tests cover cross-resource HTTP requests with the real CSRF middleware, valid and invalid bearer keys, non-deletable resources, counters, confirmation POSTs and file integrity.
 
-Okuru stores a ZIP inside an authenticated age envelope. A user-supplied password selects `age-user-password-v2` (scrypt). Without a password Okuru generates a fresh X25519 identity and records `age-x25519-v1`. A missing, unknown or inconsistent format is rejected. Okuru decrypts the archive during download and delivers a standard ZIP. The server sees the contents during processing.
+Okuru stores a ZIP inside an authenticated age envelope. A user-supplied password selects `age-user-password-v2` (scrypt). Without a password Okuru generates a fresh hybrid age identity (ML-KEM-768 + X25519) and records `age-mlkem768x25519-v1`. A missing, unknown or inconsistent format is rejected. Okuru decrypts the archive during download and delivers a standard ZIP. The server sees the contents during processing.
 
 Password-protected archives use scrypt work factor 18. One derivation needs approximately 256 MiB of working memory. Cooperating processes sharing the protected storage root admit one derivation at a time. Garbage collection and other processes can increase memory use. Multipart file parts are encrypted in a private staging directory. Plaintext may still appear in memory, swap, dumps or intermediary infrastructure. Deletion is not secure erasure. See [upload safety](upload-safety.md) for the staging guarantees and limits.
 

@@ -16,11 +16,7 @@ Passwords and text secrets are encrypted and authenticated with **Fernet** befor
 
 ### Files
 
-Okuru packages files as ZIP archives and encrypts them at rest with **age**. It uses age scrypt when the sender provides a password and a randomly generated age X25519 identity otherwise. The recipient downloads a standard ZIP after Okuru authenticates and decrypts the archive.
-
-### Browser security observations
-
-Okuru can log bounded browser-reported CSP violations and script loading failures without sending share URLs, cookies, or nonces. These reports are best-effort, may be forged, and do not prove an SRI failure. See [browser security logging](docs/browser-security-logging.md) for coverage and privacy limits.
+Okuru packages files as ZIP archives and encrypts them at rest with **age**. It uses age scrypt when the sender provides a password and a fresh hybrid age identity (ML-KEM-768 + X25519) otherwise. The recipient downloads a standard ZIP after Okuru authenticates and decrypts the archive.
 
 ## Requirements
 
@@ -45,8 +41,6 @@ _To test :_
 * Source it (``set -a && source .env && set +a`` for example on linux).
 * **go build** and run ./Okuru .
 
-For Cloudflare TLSA updates after a certificate renewal, see the [Certbot deployment guide](deploy/letsencrypt/README.md).
-
 ## Configuration
 
 You can configure the following via environment variables.
@@ -57,13 +51,21 @@ You can configure the following via environment variables.
 
 **REDIS_PORT**: is the port redis is serving on, defaults to 6379.
 
+**REDIS_PASSWORD** supplies the Redis authentication password. It is empty by default.
+
+**REDIS_TLS** enables verified TLS 1.2 or newer and validates the server certificate against `REDIS_HOST`. Set it to `true` for Redis outside the loopback interface. The default is `false`. See [Redis transport](docs/redis-transport.md).
+
+**REDIS_TLS_CA_FILE** is an optional absolute path to a PEM CA bundle readable by Okuru. When set, the bundle replaces the system trust store for the Redis connection.
+
 **REDIS_DB**: is the database that you want to use on this redis server. Defaults to db 0.
 
 **REDIS_PREFIX**: (optional, defaults to "okuru_") prefix used on redis keys to prevent collisions with other potential clients.
 
-**REDIS_URL**: (optional) will be used instead of REDIS_HOST, REDIS_PORT, and SNAPPASS_REDIS_DB to configure the Redis client object. For example: redis://username:password@localhost:6379/0
+**OKURU_REDIS_SECRET_MAX_KEYS** limits the total number of keys in the selected Redis database when creating secrets or admitting prepared uploads. The default is `2048` and includes keys belonging to other applications.
 
 **OKURU_APP_PORT**: (optional) the port on which the app will run.
+
+**OKURU_TRUSTED_PROXY_CIDRS** lists trusted reverse proxies as comma-separated CIDR ranges. Configure it only for proxies that overwrite or append the actual client address to `X-Forwarded-For`. Okuru ignores forwarding headers when the setting is empty. See [client admission](docs/client-admission.md).
 
 **OKURU_SHORTLINK_REDIS_DB** and **OKURU_SHORTLINK_PUBLIC_ORIGIN**: Optional short-link storage database and canonical HTTPS public origin. Both must be configured to enable short links; see `docs/short-links.md`.
 
@@ -81,20 +83,35 @@ You can configure the following via environment variables.
 
 **OKURU_FILE_FOLDER**: The folder that will be used to store the uploaded files. It can be a relative or an absolute path. It defaults to **data/**.
 
+**OKURU_MAX_FILE_SIZE** limits the combined size of the selected files before archiving, in MiB. The default is `1024` (1 GiB).
+
+**OKURU_UPLOAD_CHUNKS** enables resumable tus uploads when set to `true`. It defaults to `false` when unset. Prepared uploads and resumable uploads also require Redis admission. See the [file transfer API](docs/file-transfer-api.md).
+
+**OKURU_UPLOAD_CHUNKS_SIZE** sets the maximum size of a tus PATCH in decimal MB. It accepts whole numbers from `1` to `100` and defaults to `100` (100,000,000 bytes). An invalid value prevents new resumable uploads.
+
+**OKURU_DOWNLOAD_SESSION_TIMEOUT** sets the total time after the download POST to start or resume the ZIP. The default is `900` seconds (15 minutes). A response already in progress can finish after this deadline.
+
+**OKURU_DOWNLOAD_RESUME_TIMEOUT** sets the time to resume after Okuru detects an interruption. The default is `300` seconds (5 minutes). A resume must still be within the original session and share lifetimes. See [download continuation](docs/download-resume.md).
+
 **OKURU_ZIP_COMPRESSION**: The ZIP compression mode: store | deflate | auto. Default is store.
 
 **OKURU_ZIP_AUTO_THRESHOLD_MB**: The ZIP compression threshold (in MB) for 'auto' mode (default 100 if unset or invalid).
-
-## Operations
-
-* [Runtime health checks and automatic recovery](docs/runtime-health.md)
-* [Archive cleanup and the seven-day retention limit](docs/archive-cleanup.md)
 
 ## Credits
 
 * [Pinterest's snappass](https://github.com/pinterest/snappass) for the original software and idea.
 * [Labstack's Echo framework](https://github.com/labstack/echo) for the web framework.
 * [flosch/pongo2](https://github.com/flosch/pongo2) for the template renderer.
+* Filippo Valsorda and the [age contributors](https://github.com/FiloSottile/age) for archive encryption.
+* Keith Rarick and the [fernet-go contributors](https://github.com/fernet/fernet-go) for text secret encryption.
+* Gary Burd and the [Redigo contributors](https://github.com/gomodule/redigo) for the Go Redis client.
+* Simon Eskildsen and the [Logrus contributors](https://github.com/sirupsen/logrus) for structured logging.
+* Gregory J. Oschwald and the [MaxMind DB Reader for Go contributors](https://github.com/oschwald/maxminddb-golang) for MaxMind database lookup.
+* Dean Karn and the [validator contributors](https://github.com/go-playground/validator) for input validation.
+* The [tus-js-client contributors](https://github.com/tus/tus-js-client) for resumable browser uploads.
+* The [Bootstrap authors](https://github.com/twbs/bootstrap) for the interface components.
+* Cure53 and the [DOMPurify contributors](https://github.com/cure53/DOMPurify) for HTML sanitization.
+* Fonticons, Inc. and the [Font Awesome contributors](https://github.com/FortAwesome/Font-Awesome) for the icons.
 * [eraffaelli](https://github.com/eraffaelli/Okuru) for the goland fork/reimplementation.
 
 ## LICENCE
