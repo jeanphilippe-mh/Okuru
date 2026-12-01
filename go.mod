@@ -5,7 +5,7 @@ go 1.27.4
 ignore ./tests/go
 
 require (
-	filippo.io/age v1.3.2
+	filippo.io/age v1.4.0
 	github.com/fernet/fernet-go v0.0.0-20240119011108-303da6aec611
 	github.com/flosch/pongo2 v0.0.0-20200913210552-0d938eb266f3
 	github.com/gomodule/redigo v1.9.3
