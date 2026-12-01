@@ -42,7 +42,7 @@ type uploadPartSet struct {
 	entryBudget int64
 	dir         string
 	generation  string
-	identity    *age.X25519Identity
+	identity    *age.HybridIdentity
 	quota       *StorageReservation
 	marker      *os.File
 	files       [][]uploadPart
@@ -144,7 +144,7 @@ func PrepareUploadParts(s *UploadSession) error {
 			quota.Release()
 		}
 	}()
-	identity, err := age.GenerateX25519Identity()
+	identity, err := age.GenerateHybridIdentity()
 	if err != nil {
 		return err
 	}

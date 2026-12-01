@@ -68,6 +68,9 @@ func TestUploadPartsEncryptedStorageAndCleanup(t *testing.T) {
 	if err != nil || !bytes.HasPrefix(data, []byte("age-encryption.org/v1")) || bytes.Contains(data, []byte("private-plaintext")) {
 		t.Fatal("plaintext or missing age envelope")
 	}
+	if !bytes.Contains(data, []byte("\n-> mlkem768x25519 ")) || bytes.Contains(data, []byte("\n-> X25519 ")) {
+		t.Fatal("upload block did not use an exclusively hybrid age recipient")
+	}
 	if err := CleanupStaleStagingDirs(FILEFOLDER); err != nil {
 		t.Fatal(err)
 	}
