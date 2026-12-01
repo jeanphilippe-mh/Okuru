@@ -22,7 +22,7 @@ type SecureMultipartFile struct {
 	Filename string
 	Size     int64
 	path     string
-	identity *age.X25519Identity
+	identity *age.HybridIdentity
 	owner    *SecureMultipart
 }
 
@@ -228,7 +228,7 @@ func parseSecureMultipart(r *http.Request, storageDir string, maxFileBytes int64
 	}()
 	values := make(url.Values)
 	seenNames := make(map[string]struct{})
-	var identity *age.X25519Identity
+	var identity *age.HybridIdentity
 	var total int64
 	var fieldBytes int64
 	fieldCount := 0
@@ -296,7 +296,7 @@ func parseSecureMultipart(r *http.Request, storageDir string, maxFileBytes int64
 		}
 		seenNames[key] = struct{}{}
 		if identity == nil {
-			identity, err = age.GenerateX25519Identity()
+			identity, err = age.GenerateHybridIdentity()
 			if err != nil {
 				return nil, ErrSecureMultipart
 			}

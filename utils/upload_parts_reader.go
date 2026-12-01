@@ -45,7 +45,7 @@ func UploadPartSources(ctx context.Context, s *UploadSession, bearer string) ([]
 
 type uploadPartsReader struct {
 	ctx      context.Context
-	identity *age.X25519Identity
+	identity *age.HybridIdentity
 	parts    []uploadPart
 	file     *os.File
 	plain    io.Reader

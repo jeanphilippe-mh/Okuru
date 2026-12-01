@@ -71,6 +71,9 @@ func TestSecureMultipartStoresOnlyCiphertext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !bytes.Contains(staged, []byte("\n-> mlkem768x25519 ")) || bytes.Contains(staged, []byte("\n-> X25519 ")) {
+		t.Fatal("multipart staging did not use an exclusively hybrid age recipient")
+	}
 	if bytes.Contains(staged, payload[:100]) || bytes.Contains(staged, []byte("secret-name.txt")) {
 		t.Fatal("plaintext leaked to staging")
 	}
