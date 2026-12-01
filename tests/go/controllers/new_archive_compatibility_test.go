@@ -34,7 +34,7 @@ func TestBusyKDFDoesNotConsumeFileViewsOrBlockPasswordlessDownloads(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	passwordlessEcho, passwordlessToken, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	passwordlessEcho, passwordlessToken, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	_, release, err := u.ReserveArchiveKDF(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -410,11 +410,11 @@ func TestNewPasswordlessArchiveIntegration(t *testing.T) {
 	fileID, key, _ := u.ParseToken(token)
 	t.Cleanup(func() { _, _ = conn.Do("DEL", u.REDIS_PREFIX+"file_"+fileID) })
 	record, err := redis.StringMap(conn.Do("HGETALL", u.REDIS_PREFIX+"file_"+fileID))
-	if err != nil || record["archive_format"] != u.ArchiveFormatAgeX25519 || record["provided_key"] != "" {
+	if err != nil || record["archive_format"] != u.ArchiveFormatAgeHybrid || record["provided_key"] != "" {
 		t.Fatalf("incorrect passwordless metadata: %v", err)
 	}
 	identity, err := u.Decrypt([]byte(record["token"]), key, 0)
-	if err != nil || !strings.HasPrefix(identity, "AGE-SECRET-KEY-") {
+	if err != nil || !strings.HasPrefix(identity, "AGE-SECRET-KEY-PQ-1") {
 		t.Fatal("passwordless archive identity was not protected by the link key")
 	}
 	name, err := archiveNameFromToken(token)
@@ -422,7 +422,7 @@ func TestNewPasswordlessArchiveIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	ciphertext, err := os.ReadFile(filepath.Join(u.FILEFOLDER, name))
-	if err != nil || bytes.Contains(ciphertext, []byte(identity)) || bytes.Contains(ciphertext, []byte("synthetic integration content")) || !bytes.Contains(ciphertext, []byte("\n-> X25519 ")) {
+	if err != nil || bytes.Contains(ciphertext, []byte(identity)) || bytes.Contains(ciphertext, []byte("synthetic integration content")) || !bytes.Contains(ciphertext, []byte("\n-> mlkem768x25519 ")) {
 		t.Fatal("passwordless archive is missing or exposes its identity or content")
 	}
 	rec, err := downloadCompatibilityFile(t, e, token, "")

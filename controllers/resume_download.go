@@ -147,7 +147,7 @@ func openDownloadArchive(c *echo.Context, f *File, secret, name string) (*downlo
 	switch f.ArchiveFormat {
 	case ArchiveFormatAgeUserPassword:
 		reader, size, err = DecryptArchiveReaderAt(c.Request().Context(), file, info.Size(), secret)
-	case ArchiveFormatAgeX25519:
+	case ArchiveFormatAgeHybrid:
 		reader, size, err = DecryptArchiveIdentityReaderAt(c.Request().Context(), file, info.Size(), secret)
 	default:
 		return closeOnError(errors.New("Unsupported archive format"))
@@ -481,6 +481,9 @@ func DownloadSessionFile(c *echo.Context) error {
 		}
 		return c.NoContent(previewErr.Code)
 	}
+	if !ValidFileArchiveFormat(preview.ArchiveFormat, preview.PasswordProvided) {
+		return c.NoContent(http.StatusNotFound)
+	}
 	// The dedicated URL reveals range errors only to the authorized session.
 	if rangeErr != nil && !errors.Is(rangeErr, errUnsatisfiableRange) {
 		unit, _, _ := strings.Cut(value, "=")
@@ -502,9 +505,6 @@ func DownloadSessionFile(c *echo.Context) error {
 	}
 	defer guard.Close()
 	var releaseKDF func()
-	if !ValidFileArchiveFormat(preview.ArchiveFormat, preview.PasswordProvided) {
-		return c.NoContent(http.StatusNotFound)
-	}
 	if preview.ArchiveFormat == ArchiveFormatAgeUserPassword {
 		reserved, release, reserveErr := ReserveArchiveKDF(c.Request().Context())
 		if reserveErr != nil {

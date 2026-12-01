@@ -93,7 +93,7 @@ func TestCompletedCleanupACLFailurePreservesRelatedRecordsAndRetries(t *testing.
 // finalization performed in response to a successfully completed download.
 func TestCompletedCleanupDryRunDoesNotMutateDuringReconciliation(t *testing.T) {
 	c := cleanupTest(t)
-	fileLink, httpErr := SetFile(archiveTestIdentity(t), 60, 1, false, false, "", ArchiveFormatAgeX25519)
+	fileLink, httpErr := SetFile(archiveTestIdentity(t), 60, 1, false, false, "", ArchiveFormatAgeHybrid)
 	if httpErr != nil {
 		t.Fatal(httpErr)
 	}
@@ -140,7 +140,7 @@ func TestCompletedCleanupDryRunDoesNotMutateDuringReconciliation(t *testing.T) {
 func TestSuccessfulDownloadFinalizationRemainsActiveDuringDryRun(t *testing.T) {
 	cleanupTest(t)
 	t.Setenv("OKURU_CLEANUP_DRY_RUN", "true")
-	fileLink, httpErr := SetFile(archiveTestIdentity(t), 60, 1, false, false, "", ArchiveFormatAgeX25519)
+	fileLink, httpErr := SetFile(archiveTestIdentity(t), 60, 1, false, false, "", ArchiveFormatAgeHybrid)
 	if httpErr != nil {
 		t.Fatal(httpErr)
 	}

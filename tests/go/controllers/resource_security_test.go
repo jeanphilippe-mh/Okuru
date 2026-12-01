@@ -190,7 +190,7 @@ func TestDeletionAuthenticatesKeyAndPreservesAttempts(t *testing.T) {
 			var token string
 			var err *echo.HTTPError
 			if file {
-				token, err = u.SetFile(resourceTestIdentity(t), 300, 3, deletable, false, "", u.ArchiveFormatAgeX25519)
+				token, err = u.SetFile(resourceTestIdentity(t), 300, 3, deletable, false, "", u.ArchiveFormatAgeHybrid)
 			} else {
 				token, err = u.SetPassword("test-secret", 300, 3, deletable)
 			}
@@ -272,7 +272,7 @@ func TestDeletionLinksAreReadOnlyUntilCSRFProtectedConfirmation(t *testing.T) {
 		var token string
 		var err *echo.HTTPError
 		if file {
-			token, err = u.SetFile(resourceTestIdentity(t), 300, 1, true, false, "", u.ArchiveFormatAgeX25519)
+			token, err = u.SetFile(resourceTestIdentity(t), 300, 1, true, false, "", u.ArchiveFormatAgeHybrid)
 		} else {
 			token, err = u.SetPassword("test-secret", 300, 1, true)
 		}
@@ -335,5 +335,50 @@ func TestDeletionLinksAreReadOnlyUntilCSRFProtectedConfirmation(t *testing.T) {
 				t.Fatal("secret retained")
 			}
 		}
+	}
+}
+
+func TestDeletionLinkCanRevokeAnUnsupportedArchive(t *testing.T) {
+	e := resourceTest(t)
+	token, fault := u.SetFile(resourceTestIdentity(t), 300, 1, true, false, "", u.ArchiveFormatAgeHybrid)
+	if fault != nil {
+		t.Fatal(fault)
+	}
+	id, _, err := u.ParseToken(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := u.NewPool().Get()
+	defer conn.Close()
+	if _, err := conn.Do("HSET", u.REDIS_PREFIX+"file_"+id, "archive_format", "age-x25519-v1"); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(u.FILEFOLDER, id+".zip")
+	if err := os.WriteFile(archive, []byte("retired archive fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := "/file/remove/" + token
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/file/" + token, http.StatusForbidden},
+		{"/file/remove/" + id + u.TOKEN_SEPARATOR + "wrong", http.StatusNotFound},
+		{path, http.StatusOK},
+	} {
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if rec.Code != tc.want {
+			t.Fatalf("GET status=%d, want %d", rec.Code, tc.want)
+		}
+	}
+	if _, err := os.Stat(archive); err != nil {
+		t.Fatalf("confirmation modified the archive: %v", err)
+	}
+	if rec := requestWithCSRF(t, e, path, nil); rec.Code != http.StatusOK {
+		t.Fatalf("deletion status=%d", rec.Code)
+	}
+	if _, err := os.Stat(archive); !os.IsNotExist(err) {
+		t.Fatalf("archive remains after deletion: %v", err)
 	}
 }

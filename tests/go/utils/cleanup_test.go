@@ -90,7 +90,7 @@ func TestCleanFileReturnsRemovalErrors(t *testing.T) {
 
 func TestRemoveFileReportsArchiveRemovalFailure(t *testing.T) {
 	c := cleanupTest(t)
-	link, httpErr := SetFile(archiveTestIdentity(t), 60, 1, true, false, "", ArchiveFormatAgeX25519)
+	link, httpErr := SetFile(archiveTestIdentity(t), 60, 1, true, false, "", ArchiveFormatAgeHybrid)
 	if httpErr != nil {
 		t.Fatal(httpErr)
 	}

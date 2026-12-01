@@ -450,7 +450,7 @@ func TestInvalidKeyDoesNotConsumeAttemptAndPreviewIsReadOnly(t *testing.T) {
 	if err := RetrievePassword(&models.Password{PasswordKey: link}); err != nil {
 		t.Fatalf("invalid key consumed the legitimate attempt: %v", err)
 	}
-	fileLink, httpErr := SetFile(archiveTestIdentity(t), 60, 1, true, false, "", ArchiveFormatAgeX25519)
+	fileLink, httpErr := SetFile(archiveTestIdentity(t), 60, 1, true, false, "", ArchiveFormatAgeHybrid)
 	if httpErr != nil {
 		t.Fatal(httpErr)
 	}
@@ -468,7 +468,7 @@ func TestInvalidKeyDoesNotConsumeAttemptAndPreviewIsReadOnly(t *testing.T) {
 	if err := RetrieveFilePassword(retrieved); err != nil {
 		t.Fatalf("invalid file key consumed the legitimate attempt: %v", err)
 	}
-	if retrieved.ArchiveFormat != ArchiveFormatAgeX25519 {
+	if retrieved.ArchiveFormat != ArchiveFormatAgeHybrid {
 		t.Fatalf("archive format not preserved: %q", retrieved.ArchiveFormat)
 	}
 	if err := RetrieveFilePassword(&models.File{FileKey: fileLink}); err == nil {

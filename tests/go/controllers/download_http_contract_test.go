@@ -134,7 +134,7 @@ func TestConditionalRangeBeyondEnd(t *testing.T) {
 func createHTTPContractArchive(t *testing.T) (string, string, []byte) {
 	t.Helper()
 	identity := resourceTestIdentity(t)
-	token, httpErr := u.SetFile(identity, 300, 1, true, false, "", u.ArchiveFormatAgeX25519)
+	token, httpErr := u.SetFile(identity, 300, 1, true, false, "", u.ArchiveFormatAgeHybrid)
 	if httpErr != nil {
 		t.Fatal(httpErr)
 	}
