@@ -18,8 +18,8 @@ func TestArchiveIdentityEncryptDecryptAndRejectTampering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if identity == other || !strings.HasPrefix(identity, "AGE-SECRET-KEY-") {
-		t.Fatal("independent X25519 identities were not generated")
+	if identity == other || !strings.HasPrefix(identity, "AGE-SECRET-KEY-PQ-1") {
+		t.Fatal("independent hybrid identities were not generated")
 	}
 	const plaintext = "synthetic confidential ZIP contents"
 	var encrypted bytes.Buffer
@@ -34,7 +34,9 @@ func TestArchiveIdentityEncryptDecryptAndRejectTampering(t *testing.T) {
 		t.Fatal(err)
 	}
 	ciphertext := encrypted.Bytes()
-	if !bytes.HasPrefix(ciphertext, []byte("age-encryption.org/v1\n")) || !bytes.Contains(ciphertext, []byte("\n-> X25519 ")) {
+	if !bytes.HasPrefix(ciphertext, []byte("age-encryption.org/v1\n")) ||
+		!bytes.Contains(ciphertext, []byte("\n-> mlkem768x25519 ")) ||
+		bytes.Contains(ciphertext, []byte("\n-> X25519 ")) {
 		t.Fatal("archive has an unexpected format")
 	}
 	if bytes.Contains(ciphertext, []byte(plaintext)) || bytes.Contains(ciphertext, []byte(identity)) {

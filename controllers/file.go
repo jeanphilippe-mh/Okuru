@@ -654,7 +654,7 @@ func addFile(context *echo.Context, mode fileUploadMode) error {
 		}
 	}
 	if !provided {
-		archiveFormat = ArchiveFormatAgeX25519
+		archiveFormat = ArchiveFormatAgeHybrid
 		f.Password, err = GenerateArchiveIdentity()
 		if err != nil {
 			return fail(http.StatusInternalServerError, "There was a problem during file processing")

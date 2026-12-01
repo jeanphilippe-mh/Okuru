@@ -15,7 +15,7 @@ import (
 func downloadSessionFixture(t *testing.T) (redis.Conn, string, *models.File, string) {
 	t.Helper()
 	admin := cleanupTest(t)
-	link, httpErr := SetFile(archiveTestIdentity(t), 60, 1, true, false, "", ArchiveFormatAgeX25519)
+	link, httpErr := SetFile(archiveTestIdentity(t), 60, 1, true, false, "", ArchiveFormatAgeHybrid)
 	if httpErr != nil {
 		t.Fatal(httpErr)
 	}
@@ -140,7 +140,7 @@ func TestLegacyRangeSessionLifetimeRespectsResumeWindowAndParent(t *testing.T) {
 	t.Setenv("OKURU_DOWNLOAD_SESSION_TIMEOUT", "86400")
 	t.Setenv("OKURU_DOWNLOAD_RESUME_TIMEOUT", "10800")
 	for _, ttl := range []int{4 * 60 * 60, 2 * 60} {
-		link, httpErr := SetFile(archiveTestIdentity(t), ttl, 1, true, false, "", ArchiveFormatAgeX25519)
+		link, httpErr := SetFile(archiveTestIdentity(t), ttl, 1, true, false, "", ArchiveFormatAgeHybrid)
 		if httpErr != nil {
 			t.Fatal(httpErr)
 		}
@@ -198,7 +198,7 @@ func TestLegacyDownloadSessionIsRevokedWithoutDeletingShare(t *testing.T) {
 // A 1 GiB ZIP exercises timing for a long transfer without allocating the payload.
 func claimLargeDownload(t *testing.T, parentSeconds int) (*models.File, string, string, int) {
 	t.Helper()
-	link, httpErr := SetFile(archiveTestIdentity(t), parentSeconds, 1, false, false, "", ArchiveFormatAgeX25519)
+	link, httpErr := SetFile(archiveTestIdentity(t), parentSeconds, 1, false, false, "", ArchiveFormatAgeHybrid)
 	if httpErr != nil {
 		t.Fatal(httpErr)
 	}

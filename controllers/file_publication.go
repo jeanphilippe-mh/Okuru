@@ -37,7 +37,7 @@ func writeUploadArchive(ctx context.Context, path, password string, files []Uplo
 	switch format {
 	case ArchiveFormatAgeUserPassword:
 		encrypted, err = EncryptArchive(ctx, out, password)
-	case ArchiveFormatAgeX25519:
+	case ArchiveFormatAgeHybrid:
 		encrypted, err = EncryptArchiveWithIdentity(ctx, out, password)
 	default:
 		return errors.New("Unsupported archive format")

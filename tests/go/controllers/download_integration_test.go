@@ -3,6 +3,7 @@ package controllers
 import (
 	"bytes"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -14,7 +15,7 @@ import (
 
 func TestDownloadRejectsUnsupportedMetadataBeforeReservingView(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, _ := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, _ := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	id, _, _ := u.ParseToken(token)
 	key := u.REDIS_PREFIX + "file_" + id
 	for _, format := range []string{"", "age-v1", "unknown-v99"} {
@@ -31,9 +32,58 @@ func TestDownloadRejectsUnsupportedMetadataBeforeReservingView(t *testing.T) {
 	}
 }
 
+func TestDedicatedResumeRejectsClassicArchiveMetadataWithoutChangingSession(t *testing.T) {
+	conn := configureCompatibilityRedis(t)
+	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
+	cookie, prefix, etag := interruptedSession(t, conn, e, token, 11)
+	id, _ := finalizationArchive(t, token)
+	fileKey := u.REDIS_PREFIX + "file_" + id
+	sessionKey := u.REDIS_PREFIX + "download_session_" + id + "_" + downloadSessionDigest(cookie.Value)
+	before, err := redis.StringMap(conn.Do("HGETALL", sessionKey))
+	if err != nil || before["session_version"] != "3" {
+		t.Fatalf("dedicated session unavailable: %v", err)
+	}
+	deadline, err := redis.Int64(conn.Do("PEXPIRETIME", sessionKey))
+	if err != nil || deadline <= 0 {
+		t.Fatalf("session expiration unavailable: %d %v", deadline, err)
+	}
+
+	// Simulate the retired parent format while retaining the authenticated session.
+	if _, err := conn.Do("HSET", fileKey, "archive_format", "age-x25519-v1"); err != nil {
+		t.Fatal(err)
+	}
+	const validRange = "bytes=11-"
+	for _, value := range []string{validRange, "bytes=1-a"} {
+		rec, err := getResume(e, token, cookie, value, etag)
+		if err != nil || rec.Code != http.StatusNotFound || rec.Body.Len() != 0 ||
+			rec.Header().Get("Content-Range") != "" || rec.Header().Get("ETag") != "" {
+			t.Fatalf("retired archive range %q: status=%d range=%q bytes=%d error=%v", value, rec.Code, rec.Header().Get("Content-Range"), rec.Body.Len(), err)
+		}
+	}
+	after, err := redis.StringMap(conn.Do("HGETALL", sessionKey))
+	if err != nil || !maps.Equal(before, after) {
+		t.Fatalf("retired archive changed session fields: %v", err)
+	}
+	if expiry, err := redis.Int64(conn.Do("PEXPIRETIME", sessionKey)); err != nil || expiry != deadline {
+		t.Fatalf("retired archive changed session expiration from %d to %d: %v", deadline, expiry, err)
+	}
+	if views, err := redis.Int(conn.Do("HGET", fileKey, "views_count")); err != nil || views != 1 {
+		t.Fatalf("retired archive changed views: %d %v", views, err)
+	}
+
+	if _, err := conn.Do("HSET", fileKey, "archive_format", u.ArchiveFormatAgeHybrid); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := getResume(e, token, cookie, validRange, etag)
+	if err != nil || rec.Code != http.StatusPartialContent || rec.Header().Get("ETag") != etag ||
+		!bytes.Equal(append(prefix, rec.Body.Bytes()...), plain) {
+		t.Fatalf("restored hybrid archive did not resume: status=%d error=%v", rec.Code, err)
+	}
+}
+
 func TestArchiveCapacityPreservesViewsAndContinuation(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	id, _, err := u.ParseToken(token)
 	if err != nil {
 		t.Fatal(err)

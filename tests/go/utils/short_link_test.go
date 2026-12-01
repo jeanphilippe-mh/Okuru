@@ -72,7 +72,7 @@ func TestShortLinkEncryptedRoundTripAndExpiry(t *testing.T) {
 		var token string
 		var shareErr error
 		if isFile {
-			fileToken, err := SetFile(archiveTestIdentity(t), 120, 2, true, false, "", ArchiveFormatAgeX25519)
+			fileToken, err := SetFile(archiveTestIdentity(t), 120, 2, true, false, "", ArchiveFormatAgeHybrid)
 			if err != nil {
 				shareErr = err
 			} else {

@@ -18,16 +18,16 @@ var errArchiveIdentityRequired = errors.New("An archive identity is required for
 // credential type. In particular, an absent format never enables a plaintext reader.
 func ValidFileArchiveFormat(format string, provided bool) bool {
 	return (provided && format == ArchiveFormatAgeUserPassword) ||
-		(!provided && format == ArchiveFormatAgeX25519)
+		(!provided && format == ArchiveFormatAgeHybrid)
 }
 
 // fileMetadataSecret separates the file-link authenticator from a user password.
 func fileMetadataSecret(password string, provided bool, archiveFormat string) (string, error) {
-	if archiveFormat == ArchiveFormatAgeX25519 {
+	if archiveFormat == ArchiveFormatAgeHybrid {
 		if provided || password == "" {
 			return "", errArchiveIdentityRequired
 		}
-		if _, err := age.ParseX25519Identity(password); err != nil {
+		if _, err := parseArchiveIdentity(password); err != nil {
 			return "", errArchiveIdentityRequired
 		}
 		return password, nil

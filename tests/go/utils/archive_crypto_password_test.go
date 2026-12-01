@@ -1,8 +1,10 @@
 package utils
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -16,7 +18,7 @@ import (
 
 func TestFileMetadataSecretSeparatesArchivePassword(t *testing.T) {
 	const password = "example user-selected password"
-	for _, format := range []string{"", "age-v1", "unknown"} {
+	for _, format := range []string{"", "age-v1", "age-x25519-v1", "unknown"} {
 		if _, err := fileMetadataSecret(password, true, format); err == nil {
 			t.Fatalf("unsupported archive format accepted: %q", format)
 		}
@@ -51,6 +53,60 @@ func TestFileMetadataSecretSeparatesArchivePassword(t *testing.T) {
 	}
 }
 
+func TestDecryptArchiveProducedByPreviousAgeVersion(t *testing.T) {
+	// This ZIP fixture was encrypted with filippo.io/age v1.3.2 at scrypt work factor 18.
+	const fixture = "YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBEamwwQ1NKRDlCVlFQNEprd09zZld3IDE4Cl" +
+		"ZWNmZwdlROdkNNS1ZXNVpEYXNKdzVXVVFGQW9BeEtxa2RiZktqYnNkdmcKLS0tIDZjWm1idFR4T0VW" +
+		"QmdySTcvN1hLT1lqUWdCOG8wWG9FeStQSUZWelBKUkkK4SaEdydEZPPs89N+1Of6nyfCiEE0Fnbwf8" +
+		"9IjMGY5i4PIJ9K1FIN5k8VBAnEnnZ9zKp3P25zkUkBX9it+66L8XEtN7mgA7TE0UrQxFmWdSKbHdd0" +
+		"8CZIHNCoV8VzwTK3IE7J9wmLHnONSrrUW0NU3Eh0A9MFX3sPJE5EQUBf4EURyC2f6T9Ui49EMcI2NT" +
+		"buyheWOMD1CkElnjlu7Sgfc3lxTcSd7nnbO5HKusY8nvNbzTKyI/40SHaBGDX/mHDLPEKbK8hkiYEk" +
+		"LHr7KcVjeLRlZjKtH48bxFgsIlMYb+o4EgApFtr1vZuD6IfQiv777CQ="
+	const password = "synthetic previous-version archive password"
+	const wantContent = "Password-protected archive from Okuru's previous age release.\n"
+
+	oldFileFolder := FILEFOLDER
+	FILEFOLDER = t.TempDir()
+	t.Cleanup(func() { FILEFOLDER = oldFileFolder })
+
+	sealed, err := base64.StdEncoding.DecodeString(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := DecryptArchive(t.Context(), bytes.NewReader(sealed), password)
+	if err != nil {
+		t.Fatalf("decrypt previous archive as a stream: %v", err)
+	}
+	streamedZIP, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seekable, size, err := DecryptArchiveReaderAt(t.Context(), bytes.NewReader(sealed), int64(len(sealed)), password)
+	if err != nil {
+		t.Fatalf("decrypt previous archive with ReaderAt: %v", err)
+	}
+	seekableZIP, err := io.ReadAll(io.NewSectionReader(seekable, 0, size))
+	if err != nil || !bytes.Equal(seekableZIP, streamedZIP) {
+		t.Fatalf("stream and ReaderAt produced different ZIP data: %v", err)
+	}
+	archive, err := zip.NewReader(seekable, size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(archive.File) != 1 || archive.File[0].Name != "compatibility.txt" {
+		t.Fatal("previous archive has unexpected ZIP entries")
+	}
+	entry, err := archive.File[0].Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer entry.Close()
+	content, err := io.ReadAll(entry)
+	if err != nil || string(content) != wantContent {
+		t.Fatalf("previous archive has unexpected ZIP contents: %q, %v", content, err)
+	}
+}
+
 func TestArchivePasswordErrorClassification(t *testing.T) {
 	oldFileFolder := FILEFOLDER
 	FILEFOLDER = t.TempDir()
@@ -82,26 +138,33 @@ func TestArchivePasswordErrorClassification(t *testing.T) {
 	}
 }
 
-func TestFileMetadataSecretForX25519RequiresValidUnprotectedIdentity(t *testing.T) {
-	identity, err := age.GenerateX25519Identity()
+func TestFileMetadataSecretForHybridRequiresValidPasswordlessIdentity(t *testing.T) {
+	identity, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	secret, err := fileMetadataSecret(identity.String(), false, ArchiveFormatAgeX25519)
+	classic, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ValidFileArchiveFormat("age-x25519-v1", false) {
+		t.Fatal("classic passwordless archive format accepted")
+	}
+	secret, err := fileMetadataSecret(identity.String(), false, ArchiveFormatAgeHybrid)
 	if err != nil || secret != identity.String() {
 		t.Fatalf("valid unprotected identity rejected: %v", err)
 	}
-	if _, err := SetFile(identity.String(), 60, 1, false, false, uuid.NewString(), ArchiveFormatAgeX25519); err == nil || err.Code != http.StatusBadRequest {
+	if _, err := SetFile(identity.String(), 60, 1, false, false, uuid.NewString(), ArchiveFormatAgeHybrid); err == nil || err.Code != http.StatusBadRequest {
 		t.Fatalf("unexpected associated password key accepted: %v", err)
 	}
 	for _, input := range []struct {
 		identity string
 		provided bool
-	}{{"", false}, {"invalid identity", false}, {identity.String(), true}} {
-		if _, err := fileMetadataSecret(input.identity, input.provided, ArchiveFormatAgeX25519); !errors.Is(err, errArchiveIdentityRequired) {
+	}{{"", false}, {"invalid identity", false}, {classic.String(), false}, {identity.String(), true}} {
+		if _, err := fileMetadataSecret(input.identity, input.provided, ArchiveFormatAgeHybrid); !errors.Is(err, errArchiveIdentityRequired) {
 			t.Fatalf("invalid identity or provided flag accepted: %v", err)
 		}
-		if _, err := SetFile(input.identity, 60, 1, false, input.provided, "", ArchiveFormatAgeX25519); err == nil || err.Code != http.StatusBadRequest {
+		if _, err := SetFile(input.identity, 60, 1, false, input.provided, "", ArchiveFormatAgeHybrid); err == nil || err.Code != http.StatusBadRequest {
 			t.Fatalf("invalid identity or provided flag reached storage: %v", err)
 		}
 	}
@@ -146,16 +209,16 @@ func TestFileMetadataPasswordIsolationInRedis(t *testing.T) {
 	if err != nil || separatePassword != password {
 		t.Fatal("separate password link no longer recovers the password")
 	}
-	identity, err := age.GenerateX25519Identity()
+	identity, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	keyLink, httpErr := SetFile(identity.String(), 60, 2, false, false, "", ArchiveFormatAgeX25519)
+	keyLink, httpErr := SetFile(identity.String(), 60, 2, false, false, "", ArchiveFormatAgeHybrid)
 	if httpErr != nil {
 		t.Fatal(httpErr)
 	}
 	keyFile := &models.File{FileKey: keyLink}
-	if err := GetFile(keyFile); err != nil || keyFile.Password != identity.String() || keyFile.ArchiveFormat != ArchiveFormatAgeX25519 {
+	if err := GetFile(keyFile); err != nil || keyFile.Password != identity.String() || keyFile.ArchiveFormat != ArchiveFormatAgeHybrid {
 		t.Fatalf("unprotected identity link changed: %v", err)
 	}
 }

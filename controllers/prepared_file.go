@@ -49,7 +49,7 @@ func publishPreparedFile(c *echo.Context, s *utils.UploadSession, bearer string,
 		if err != nil {
 			return echo.ErrInternalServerError
 		}
-		format = utils.ArchiveFormatAgeX25519
+		format = utils.ArchiveFormatAgeHybrid
 	} else {
 		ctx, release, err = utils.ReserveArchiveKDF(ctx)
 		if err != nil {

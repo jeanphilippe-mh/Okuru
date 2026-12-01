@@ -64,7 +64,7 @@ func TestFinalDownloadDeletesExhaustedArchive(t *testing.T) {
 		protected    bool
 	}{
 		{"Password-protected age", u.ArchiveFormatAgeUserPassword, true},
-		{"Current age", u.ArchiveFormatAgeX25519, false},
+		{"Current age", u.ArchiveFormatAgeHybrid, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, token, password, expected := resumeFixture(t, conn, tc.format, tc.protected)
@@ -82,7 +82,7 @@ func TestFinalDownloadDeletesExhaustedArchive(t *testing.T) {
 
 func TestSuccessfulDownloadPreservesRemainingView(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, password, expected := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, password, expected := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	id, _ := finalizationArchive(t, token)
 	if _, err := conn.Do("HSET", u.REDIS_PREFIX+"file_"+id, "views", 2); err != nil {
 		t.Fatal(err)
@@ -102,7 +102,7 @@ func TestSuccessfulDownloadPreservesRemainingView(t *testing.T) {
 
 func TestInterruptedDownloadIsDeletedOnlyAfterCompleteResume(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, expected := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, expected := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	cookie, prefix, etag := interruptedSession(t, conn, e, token, 11)
 	requireFinalizationRetained(t, conn, token)
 
@@ -127,7 +127,7 @@ func TestInterruptedDownloadIsDeletedOnlyAfterCompleteResume(t *testing.T) {
 
 func TestOutOfOrderRangesDoNotFinalizeUntilGapIsFilled(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, expected := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, expected := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	cookie, prefix, etag := interruptedSession(t, conn, e, token, 11)
 	tail, err := getResume(e, token, cookie, "bytes=14-", etag)
 	if err != nil || tail.Code != http.StatusPartialContent || !bytes.Equal(tail.Body.Bytes(), expected[14:]) {
@@ -148,7 +148,7 @@ func TestOutOfOrderRangesDoNotFinalizeUntilGapIsFilled(t *testing.T) {
 
 func TestOverlappingRangesDoNotCountDuplicateBytesAsCompletion(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, expected := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, expected := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	cookie, _, etag := interruptedSession(t, conn, e, token, 11)
 	if len(expected) < 23 {
 		t.Fatal("Fixture is too small for overlap coverage")
@@ -177,7 +177,7 @@ func TestOverlappingRangesDoNotCountDuplicateBytesAsCompletion(t *testing.T) {
 
 func TestInvalidRangeDoesNotPreventLaterCompleteResume(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, expected := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, expected := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	cookie, prefix, etag := interruptedSession(t, conn, e, token, 11)
 	invalid := "bytes=" + strconv.Itoa(len(expected)) + "-"
 	rec, _ := getResume(e, token, cookie, invalid, etag)
@@ -195,7 +195,7 @@ func TestInvalidRangeDoesNotPreventLaterCompleteResume(t *testing.T) {
 func TestFailedWriteDoesNotFinalizeEvenIfAllBytesWereAccepted(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
 	for _, tc := range []struct{ name, format string }{
-		{"Current age", u.ArchiveFormatAgeX25519},
+		{"Current age", u.ArchiveFormatAgeHybrid},
 		{"Password-protected age", u.ArchiveFormatAgeUserPassword},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -281,7 +281,7 @@ func TestProtectedArchiveCompletionHandlesAssociatedPasswordRecord(t *testing.T)
 
 func TestLegacyResumeSessionIsRejectedWithoutDeletingArchive(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, password, expected := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, password, expected := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	id, _ := finalizationArchive(t, token)
 	if _, err := conn.Do("HSET", u.REDIS_PREFIX+"file_"+id, "views", 2); err != nil {
 		t.Fatal(err)
@@ -316,7 +316,7 @@ func TestLegacyResumeSessionIsRejectedWithoutDeletingArchive(t *testing.T) {
 
 func TestCompletingOneSessionDoesNotBreakAnotherAuthorizedResume(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, expected := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, expected := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	id, _ := finalizationArchive(t, token)
 	if _, err := conn.Do("HSET", u.REDIS_PREFIX+"file_"+id, "views", 2); err != nil {
 		t.Fatal(err)
@@ -352,7 +352,7 @@ func (w *gatedFinalizationWriter) Write(data []byte) (int, error) {
 
 func TestExpiredSessionBlocksNewRangesButAllowsActiveGETToFinish(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, expected := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, expected := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	id, _ := finalizationArchive(t, token)
 	fileKey := u.REDIS_PREFIX + "file_" + id
 	if _, err := conn.Do("HSET", fileKey, "views", 2); err != nil {
@@ -436,7 +436,7 @@ func TestAbsoluteAndIdleWindowsRespectParentTTL(t *testing.T) {
 		{"Short parent TTL", 20 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e, token, _, _ := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+			e, token, _, _ := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 			id, _ := finalizationArchive(t, token)
 			fileKey := u.REDIS_PREFIX + "file_" + id
 			if changed, err := redis.Int(conn.Do("PEXPIRE", fileKey, tc.parentTTL.Milliseconds())); err != nil || changed != 1 {

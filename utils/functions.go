@@ -441,7 +441,7 @@ func SetFile(password string, ttl, views int, deletable, provided bool, provided
 	if format == ArchiveFormatAgeUserPassword && !canonicalArchiveID(providedKey) {
 		return "", echo.NewHTTPError(http.StatusBadRequest, http.StatusText(http.StatusBadRequest))
 	}
-	if format == ArchiveFormatAgeX25519 && providedKey != "" {
+	if format == ArchiveFormatAgeHybrid && providedKey != "" {
 		return "", echo.NewHTTPError(http.StatusBadRequest, http.StatusText(http.StatusBadRequest))
 	}
 	metadataSecret, err := fileMetadataSecret(password, provided, format)
@@ -520,10 +520,10 @@ func RetrieveFilePassword(f *models.File) *echo.HTTPError {
 
 func GetFile(f *models.File) *echo.HTTPError { return getFile(f, true) }
 
-// An exhausted but unexpired archive may still be deleted with its valid key.
+// Deletion only requires valid, unexpired metadata and its link key.
 func GetFileForDeletion(f *models.File) *echo.HTTPError { return getFile(f, false) }
 
-func getFile(f *models.File, requireDownloads bool) *echo.HTTPError {
+func getFile(f *models.File, forDownload bool) *echo.HTTPError {
 	storageKey, decryptionKey, err := ParseToken(f.FileKey)
 	if err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, http.StatusText(http.StatusNotFound))
@@ -547,7 +547,7 @@ func getFile(f *models.File, requireDownloads bool) *echo.HTTPError {
 	if err = redis.ScanStruct(record, f); err != nil {
 		return echo.NewHTTPError(http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError))
 	}
-	if !ValidFileArchiveFormat(f.ArchiveFormat, f.PasswordProvided) || len(f.Token) == 0 || (requireDownloads && f.ViewsCount >= f.Views) {
+	if len(f.Token) == 0 || (forDownload && (!ValidFileArchiveFormat(f.ArchiveFormat, f.PasswordProvided) || f.ViewsCount >= f.Views)) {
 		return echo.NewHTTPError(http.StatusNotFound, http.StatusText(http.StatusNotFound))
 	}
 	f.TTL, err = redis.Int(c.Do("TTL", REDIS_PREFIX+"file_"+storageKey))

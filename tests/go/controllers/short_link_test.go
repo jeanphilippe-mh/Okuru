@@ -246,7 +246,7 @@ func TestShortLinkWebSecretRoundTripAndViews(t *testing.T) {
 func TestShortLinkWebFileRedirectAndDownload(t *testing.T) {
 	e := shortLinkWebTest(t)
 	identity := resourceTestIdentity(t)
-	token, err := u.SetFile(identity, 120, 1, true, false, "", u.ArchiveFormatAgeX25519)
+	token, err := u.SetFile(identity, 120, 1, true, false, "", u.ArchiveFormatAgeHybrid)
 	if err != nil {
 		t.Fatal(err)
 	}

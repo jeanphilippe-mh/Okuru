@@ -122,7 +122,7 @@ func resumeFixtureForZIP(t *testing.T, conn redis.Conn, format string, protected
 			t.Fatal(err)
 		}
 		stored = buf.Bytes()
-	case u.ArchiveFormatAgeX25519:
+	case u.ArchiveFormatAgeHybrid:
 		var err error
 		secret, err = u.GenerateArchiveIdentity()
 		if err != nil {
@@ -190,7 +190,7 @@ func getResume(e *echo.Echo, token string, cookie *http.Cookie, rangeValue, vali
 
 func TestDownloadRedirectRequiresCookieAndAllowsOneInitialGET(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	id, archivePath := finalizationArchive(t, token)
 	fileKey := u.REDIS_PREFIX + "file_" + id
 	info, err := os.Stat(archivePath)
@@ -241,7 +241,7 @@ func TestDownloadRedirectRequiresCookieAndAllowsOneInitialGET(t *testing.T) {
 
 func TestInterruptedDownloadRestartsWithoutRangeOnSameView(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	for _, format := range []string{u.ArchiveFormatAgeX25519, u.ArchiveFormatAgeUserPassword} {
+	for _, format := range []string{u.ArchiveFormatAgeHybrid, u.ArchiveFormatAgeUserPassword} {
 		t.Run(format, func(t *testing.T) {
 			e, token, password, plain := resumeFixture(t, conn, format, format == u.ArchiveFormatAgeUserPassword)
 			id, path := finalizationArchive(t, token)
@@ -284,7 +284,7 @@ func TestInterruptedDownloadRestartsWithoutRangeOnSameView(t *testing.T) {
 
 func TestInterruptedFullRestartKeepsOnlyRemainingRangeBudget(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	cookie, _, etag := interruptedSession(t, conn, e, token, 5)
 	prefix, _ := interruptAuthorizedGET(t, e, cookie, 11, 0)
 	id, _, _ := u.ParseToken(token)
@@ -342,7 +342,7 @@ func TestDoubleInterruptedValidatedRangeGap(t *testing.T) {
 		{"pre-upgrade interruption", "bytes=5-", "bytes=24-", false, true, true, 206},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+			e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 			id, path := finalizationArchive(t, token)
 			cookie, _, etag := interruptedSession(t, conn, e, token, 5)
 			key := u.REDIS_PREFIX + "download_session_" + id + "_" + downloadSessionDigest(cookie.Value)
@@ -396,7 +396,7 @@ func TestDoubleInterruptedValidatedRangeGap(t *testing.T) {
 
 func TestPlainGETRestartsAfterFirstVerifiedRangeInterrupted(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	id, path := finalizationArchive(t, token)
 	cookie, _, etag := interruptedSession(t, conn, e, token, 5)
 	first := interruptDownloadRange(t, e, cookie, "bytes=3-", etag, 7)
@@ -473,7 +473,7 @@ func TestAuthenticatedPlainGETWaitsForInterruptedTransfer(t *testing.T) {
 func testAuthenticatedPlainGETHandoff(t *testing.T, firstRange bool) {
 	t.Helper()
 	conn := configureCompatibilityRedis(t)
-	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	id, path := finalizationArchive(t, token)
 	var cookie *http.Cookie
 	var validator string
@@ -623,7 +623,7 @@ func testAuthenticatedPlainGETHandoff(t *testing.T, firstRange bool) {
 
 func TestAuthenticatedPlainGETHandoffHonorsWaitLimit(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, _ := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, _ := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	handoff, err := postDownload(t, e, token, "")
 	if err != nil {
 		t.Fatal(err)
@@ -668,7 +668,7 @@ func TestPlainGETAfterRangeRequiresVerifiedPrefixAndByteBudget(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
 	for _, scenario := range []string{"unvalidated", "prefix gap", "overlap exceeds first allowance", "later admitted range"} {
 		t.Run(scenario, func(t *testing.T) {
-			e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+			e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 			initial := len(plain) / 2
 			cookie, _, etag := interruptedSession(t, conn, e, token, initial)
 			byteRange, validator, written := "bytes=1-", etag, initial
@@ -709,7 +709,7 @@ func TestPlainGETAfterRangeKeepsItsReservationAndDeadlineAfterPreHeaderFailure(t
 	conn := configureCompatibilityRedis(t)
 	for _, scenario := range []string{"retry", "attempt limit", "idle expired", "session expired", "intervening range"} {
 		t.Run(scenario, func(t *testing.T) {
-			e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+			e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 			id, _, _ := u.ParseToken(token)
 			cookie, _, etag := interruptedSession(t, conn, e, token, 5)
 			_ = interruptDownloadRange(t, e, cookie, "bytes=3-", etag, 7)
@@ -778,7 +778,7 @@ func TestPlainGETAfterRangeKeepsItsReservationAndDeadlineAfterPreHeaderFailure(t
 
 func TestOverlappingRangesCannotExceedTwoZIPs(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, archive := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, archive := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	initial := len(archive) / 2
 	cookie, _, etag := interruptedSession(t, conn, e, token, initial)
 	// The writer handed off more than one ZIP in the two overlapping transfers,
@@ -797,7 +797,7 @@ func TestOverlappingRangesCannotExceedTwoZIPs(t *testing.T) {
 func TestGapReplacementExclusivityAndPreHeaderRollback(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
 	for _, concurrent := range []bool{false, true} {
-		e, token, _, archive := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+		e, token, _, archive := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 		id, _, _ := u.ParseToken(token)
 		cookie, _, etag := interruptedSession(t, conn, e, token, 5)
 		_ = interruptDownloadRange(t, e, cookie, "bytes=3-", etag, 7)
@@ -844,7 +844,7 @@ func TestInterruptedReplacementRefundsOnlyUnwrittenBytes(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
 	for _, scenario := range []string{"forward gap", "plain GET"} {
 		t.Run(scenario, func(t *testing.T) {
-			e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+			e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 			id, _, _ := u.ParseToken(token)
 			cookie, _, etag := interruptedSession(t, conn, e, token, 5)
 			first := interruptDownloadRange(t, e, cookie, "bytes=5-", etag, 7)
@@ -877,7 +877,7 @@ func TestIdenticalGapRetryAfterPreHeaderFailure(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
 	for _, scenario := range []string{"identical", "beyond EOF", "changed offset", "changed validator", "intervening range", "limit", "expired"} {
 		t.Run(scenario, func(t *testing.T) {
-			e, token, _, archive := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+			e, token, _, archive := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 			id, _, _ := u.ParseToken(token)
 			cookie, _, etag := interruptedSession(t, conn, e, token, 5)
 			first := interruptDownloadRange(t, e, cookie, "bytes=3-", etag, 7)
@@ -976,7 +976,7 @@ func (c *lostPromotionReplyConn) Do(command string, args ...any) (any, error) {
 
 func TestLostGapPromotionReplyPreservesReservationAndIdenticalRetry(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, archive := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, archive := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	id, _, _ := u.ParseToken(token)
 	fileKey := u.REDIS_PREFIX + "file_" + id
 	// Keep the completed session inspectable without authorizing another view.
@@ -1059,7 +1059,7 @@ func TestDownloadIfRangeHTTPDate(t *testing.T) {
 		{"future archive timestamp", future, future.Format(http.TimeFormat), "", http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+			e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 			_, path := finalizationArchive(t, token)
 			if err := os.Chtimes(path, tc.fileTime, tc.fileTime); err != nil {
 				t.Fatal(err)
@@ -1096,7 +1096,7 @@ func TestDownloadIfRangeHTTPDate(t *testing.T) {
 
 func TestDownloadIfRangeRejectsWeakETag(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	cookie, _, etag := interruptedSession(t, conn, e, token, 11)
 	rec, err := getResume(e, token, cookie, "bytes=11-", "W/"+etag)
 	if err != nil || rec.Code != http.StatusOK || rec.Header().Get("Content-Range") != "" ||
@@ -1121,7 +1121,7 @@ func TestLongRunningZIPResumesFromExactOffsetWithFreshIdleWindow(t *testing.T) {
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	e, token, _, plain := resumeFixtureForZIP(t, conn, u.ArchiveFormatAgeX25519, false, archive.Bytes(), 3600)
+	e, token, _, plain := resumeFixtureForZIP(t, conn, u.ArchiveFormatAgeHybrid, false, archive.Bytes(), 3600)
 	const offset = (1 << 20) + 19
 	handoff, err := postDownload(t, e, token, "")
 	if err != nil {
@@ -1149,7 +1149,7 @@ func TestLongRunningZIPResumesFromExactOffsetWithFreshIdleWindow(t *testing.T) {
 
 func TestRetryInitialGETAfterArchiveBecomesAvailable(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	id, path := finalizationArchive(t, token)
 	post, err := postDownload(t, e, token, "")
 	if err != nil {
@@ -1220,7 +1220,7 @@ func TestDownloadPathWithCustomTokenSeparator(t *testing.T) {
 
 func TestDownloadHexShareWithSeparatorInBase64Padding(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, archive := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, archive := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	id, key, err := u.ParseToken(token)
 	if err != nil {
 		t.Fatal(err)
@@ -1241,7 +1241,7 @@ func TestDownloadHexShareWithSeparatorInBase64Padding(t *testing.T) {
 
 func TestDedicatedZIPIssuedBeforeCanonicalPathsStillResumes(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	post, err := postDownload(t, e, token, "")
 	if err != nil {
 		t.Fatal(err)
@@ -1262,7 +1262,7 @@ func TestDedicatedZIPIssuedBeforeCanonicalPathsStillResumes(t *testing.T) {
 
 func TestRangeSessionsSurviveUpgradeOnTheirOriginalURL(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	id, _ := finalizationArchive(t, token)
 	if _, err := conn.Do("HSET", u.REDIS_PREFIX+"file_"+id, "views", 2); err != nil {
 		t.Fatal(err)
@@ -1320,7 +1320,7 @@ func TestResumeOneViewForBothArchiveFormats(t *testing.T) {
 		protected    bool
 	}{
 		{"password-protected age", u.ArchiveFormatAgeUserPassword, true},
-		{"passwordless age", u.ArchiveFormatAgeX25519, false},
+		{"passwordless age", u.ArchiveFormatAgeHybrid, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e, token, password, expected := resumeFixture(t, conn, tc.format, tc.protected)
@@ -1424,7 +1424,7 @@ func (w *interruptedResponseWriter) Write(p []byte) (int, error) {
 
 func TestInterruptedInitialDownloadResumesOneView(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, password, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, password, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	cookie, prefix, _ := interruptedSessionWithPassword(t, conn, e, token, 11, password)
 	id, _, _ := u.ParseToken(token)
 	count, err := redis.Int(conn.Do("HGET", u.REDIS_PREFIX+"file_"+id, "views_count"))
@@ -1485,7 +1485,7 @@ func interruptAuthorizedGET(t *testing.T, e *echo.Echo, cookie *http.Cookie, pre
 
 func TestTwoInterruptedSessionsForSameFileResumeIndependently(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	id, _, _ := u.ParseToken(token)
 	if _, err := conn.Do("HSET", u.REDIS_PREFIX+"file_"+id, "views", 2); err != nil {
 		t.Fatal(err)
@@ -1530,7 +1530,7 @@ func TestTwoInterruptedSessionsForSameFileResumeIndependently(t *testing.T) {
 
 func TestResumeRefundsUnwrittenBytes(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	cookie, prefix, _ := interruptedSession(t, conn, e, token, 5)
 	recorder := httptest.NewRecorder()
 	writer := &interruptedResponseWriter{ResponseRecorder: recorder, remaining: 5}
@@ -1573,7 +1573,7 @@ func TestCorruptedEncryptedChunkAbortsDownload(t *testing.T) {
 		t.Fatal("fixture is too short")
 	}
 	data[8192] ^= 1 // corrupt an early chunk, leaving the authenticated final chunk intact
-	token, httpErr := u.SetFile(secret, 300, 1, true, false, "", u.ArchiveFormatAgeX25519)
+	token, httpErr := u.SetFile(secret, 300, 1, true, false, "", u.ArchiveFormatAgeHybrid)
 	if httpErr != nil {
 		t.Fatal(httpErr)
 	}
@@ -1628,8 +1628,8 @@ func TestPasswordV2ArchiveResumesWithoutRetainingPasswordUnderLink(t *testing.T)
 
 func TestResumeSessionsAreDistinctBoundedAndRevocable(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token1, _, expected1 := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
-	_, token2, _, expected2 := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token1, _, expected1 := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
+	_, token2, _, expected2 := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	cookie1, _, etag1 := interruptedSession(t, conn, e, token1, 11)
 	cookie2, _, etag2 := interruptedSession(t, conn, e, token2, 11)
 	if cookie1.Name == cookie2.Name || cookie1.Path == cookie2.Path {
@@ -1663,7 +1663,7 @@ func TestResumeSessionsAreDistinctBoundedAndRevocable(t *testing.T) {
 
 func TestResumeByteBudgetIsAtomic(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
-	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	id, _, _ := u.ParseToken(token)
 	if _, err := conn.Do("HSET", u.REDIS_PREFIX+"file_"+id, "views", 2); err != nil {
 		t.Fatal(err)
@@ -1707,7 +1707,7 @@ func TestUnusedDownloadAuthorizationExpiresBeforeFirstGET(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
 	t.Setenv("OKURU_DOWNLOAD_SESSION_TIMEOUT", "1")
 	t.Setenv("OKURU_DOWNLOAD_RESUME_TIMEOUT", "60")
-	e, token, _, _ := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, _ := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	handoff, err := postDownload(t, e, token, "")
 	if err != nil {
 		t.Fatal(err)
@@ -1722,7 +1722,7 @@ func TestUnusedDownloadAuthorizationExpiresBeforeFirstGET(t *testing.T) {
 func TestInvalidResumeTimeoutDoesNotConsumeView(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
 	t.Setenv("OKURU_DOWNLOAD_RESUME_TIMEOUT", "invalid")
-	e, token, _, _ := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, _ := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	_, err := postDownload(t, e, token, "")
 	var httpErr *echo.HTTPError
 	if !errors.As(err, &httpErr) || httpErr.Code != http.StatusInternalServerError {
@@ -1738,7 +1738,7 @@ func TestInvalidResumeTimeoutDoesNotConsumeView(t *testing.T) {
 func TestRejectedRangeDoesNotExtendResumeDeadline(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
 	t.Setenv("OKURU_DOWNLOAD_RESUME_TIMEOUT", "30")
-	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	cookie, _, etag := interruptedSession(t, conn, e, token, 11)
 	id, _ := finalizationArchive(t, token)
 	key := u.REDIS_PREFIX + "download_session_" + id + "_" + downloadSessionDigest(cookie.Value)
@@ -1759,7 +1759,7 @@ func TestRejectedRangeDoesNotExtendResumeDeadline(t *testing.T) {
 func TestRejectedByteRangeReportsSizeOnlyToAuthenticatedSession(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
 	t.Setenv("OKURU_DOWNLOAD_RESUME_TIMEOUT", "30")
-	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	cookie, _, etag := interruptedSession(t, conn, e, token, 11)
 	id, _ := finalizationArchive(t, token)
 	selector := downloadSessionDigest(cookie.Value)
@@ -1813,7 +1813,7 @@ func TestRejectedByteRangeReportsSizeOnlyToAuthenticatedSession(t *testing.T) {
 func TestResumeSessionExpiry(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
 	t.Setenv("OKURU_DOWNLOAD_RESUME_TIMEOUT", "1")
-	e, token, _, _ := resumeFixture(t, conn, u.ArchiveFormatAgeX25519, false)
+	e, token, _, _ := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
 	cookie, _, _ := interruptedSession(t, conn, e, token, 11)
 	time.Sleep(1200 * time.Millisecond)
 	if rec, _ := getResume(e, token, cookie, "bytes=0-1", ""); rec.Code != http.StatusNotFound {
