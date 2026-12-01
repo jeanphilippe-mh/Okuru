@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -109,6 +111,19 @@ func (f *fileSessionFixture) checkPublication(rec *httptest.ResponseRecorder) {
 	view, err := url.Parse(result["link"])
 	if err != nil || view.Host != "" || !strings.HasPrefix(view.Path, "/file/") {
 		f.t.Fatal("untrusted link origin")
+	}
+	fileID, _, err := utils.ParseToken(strings.TrimPrefix(view.Path, "/file/"))
+	if err != nil {
+		f.t.Fatal("invalid published file link")
+	}
+	sealed, err := os.ReadFile(filepath.Join(utils.FILEFOLDER, fileID+".zip"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	header, _, ok := bytes.Cut(sealed, []byte("\n--- "))
+	if !ok || !bytes.HasPrefix(header, []byte("age-encryption.org/v1\n")) ||
+		!bytes.Contains(header, []byte("\n-> mlkem768x25519 ")) || bytes.Contains(header, []byte("\n-> X25519 ")) {
+		f.t.Fatal("published archive is not sealed with a hybrid age recipient")
 	}
 	// Use the same-origin browser submission with Echo's Fetch Metadata check.
 	r := httptest.NewRequest("POST", "https://example.test"+view.Path, strings.NewReader("password="))

@@ -231,6 +231,77 @@ func TestPreparedPublicationRecoversWithoutCreatorKey(t *testing.T) {
 	}
 }
 
+func TestRecoveryRejectsUnsupportedArchivePublication(t *testing.T) {
+	conn, req, manifest := sessionTestSetup(t)
+	ctx := req.Context()
+	old := FILEFOLDER
+	FILEFOLDER = t.TempDir()
+	t.Cleanup(func() { FILEFOLDER = old })
+	manifest.Mode = "multipart"
+	manifest.Metadata.Password = ""
+	id, bearer := uuid.NewString(), newUploadSecret()
+	if _, _, err := PrepareFileUploadSession(ctx, req, id, bearer, manifest); err != nil {
+		t.Fatal(err)
+	}
+	if err := BeginMultipartAttempt(ctx, id, bearer, manifest.Metadata.Files[0].Size); err != nil {
+		t.Fatal(err)
+	}
+	if err := BeginUploadPublication(ctx, id, bearer); err != nil {
+		t.Fatal(err)
+	}
+	publication, _, _, err := PrepareUploadRecords(id, &manifest.Metadata, archiveTestIdentity(t), ArchiveFormatAgeHybrid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication.Format = "age-x25519-v1"
+	journal, err := json.Marshal(publication)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := publicationRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, publication.FileID)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, intentFileName), journal, 0600); err != nil {
+		t.Fatal(err)
+	}
+	witness := filepath.Join(dir, witnessName)
+	if err := os.WriteFile(witness, []byte("archive fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	published := filepath.Join(FILEFOLDER, publication.FileID+".zip")
+	if err := os.Link(witness, published); err != nil {
+		t.Fatal(err)
+	}
+	if err := BindUploadPublication(ctx, id, bearer, publication.FileID); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		if err := ReconcileUploadPublications(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exists, err := redis.Bool(conn.Do("EXISTS", REDIS_PREFIX+"file_"+publication.FileID))
+	if err != nil || exists {
+		t.Fatalf("unsupported archive was published: %v", err)
+	}
+	sessionKey, _ := UploadSessionRedisKeys(id)
+	state, err := redis.String(conn.Do("HGET", sessionKey, "state"))
+	if err != nil || state != "interrupted" {
+		t.Fatalf("session state: %q, %v", state, err)
+	}
+	for _, path := range []string{published, dir} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("publication artifact remains at %s: %v", path, err)
+		}
+	}
+}
+
 func TestArchiveRetentionRetiresOwnedJournalsOffline(t *testing.T) {
 	for _, mode := range []string{"published", "private only", "another inode", "retirement interrupted", "active session", "foreign owner", "before intent", "temporary intent"} {
 		t.Run(mode, func(t *testing.T) {
