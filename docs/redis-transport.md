@@ -1,24 +1,27 @@
 # Redis transport
 
 The main connection pool, dedicated short-link pool, archive reconciliation
-and Redis expiry subscription use the same transport policy. The Redis
-password and commands are sent over the established connection. When TLS is
-configured, Okuru completes certificate verification before sending Redis
-commands.
+and Redis expiry subscription use the same transport policy. A nonempty
+`REDIS_PASSWORD` requires verified TLS, including on loopback. On TLS
+connections, Okuru verifies the server certificate before sending the password
+or any Redis commands.
 
 ## Redis on the same host
 
-The default connection is `localhost:6379`. With `REDIS_TLS=false` or an
-unset `REDIS_TLS`, Okuru allows only `localhost` and literal loopback
-addresses. `localhost` connects to `127.0.0.1` and falls back to `::1` if the
-IPv4 connection fails. Okuru selects those addresses directly. Redis can keep
-its current password and database settings on this deployment. Configure Redis
-to listen on loopback if only applications on that host use it.
+The default connection is `localhost:6379`. An installation using loopback
+with no Redis password can keep its current settings. With `REDIS_TLS=false`
+or an unset `REDIS_TLS`, Okuru accepts only `localhost` and literal loopback
+addresses with an empty `REDIS_PASSWORD`. `localhost` connects to `127.0.0.1`
+and falls back to `::1` if the IPv4 connection fails. Okuru selects those
+addresses directly. Configure Redis to listen on loopback if only applications
+on that host use it.
 
 ## Remote Redis or TLS on loopback
 
-Configure Redis to accept TLS and set the endpoint in the Okuru service
-environment:
+Configure Redis to accept TLS before upgrading Okuru if the current loopback
+connection uses a password. Keep the existing credentials and database. Set
+`REDIS_TLS=true` and use the Redis TLS listener's host and port in the Okuru
+service environment.
 
 ```sh
 REDIS_HOST=redis.internal.example

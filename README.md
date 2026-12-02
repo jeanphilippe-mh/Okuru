@@ -53,7 +53,7 @@ You can configure the following via environment variables.
 
 **REDIS_PASSWORD** supplies the Redis authentication password. It is empty by default.
 
-**REDIS_TLS** enables verified TLS 1.2 or newer and validates the server certificate against `REDIS_HOST`. Set it to `true` for Redis outside the loopback interface. The default is `false`. See [Redis transport](docs/redis-transport.md).
+**REDIS_TLS** enables verified TLS 1.2 or newer and validates the server certificate against `REDIS_HOST`. Set it to `true` for Redis outside the loopback interface or whenever `REDIS_PASSWORD` is set. The default is `false`. See [Redis transport](docs/redis-transport.md).
 
 **REDIS_TLS_CA_FILE** is an optional absolute path to a PEM CA bundle readable by Okuru. When set, the bundle replaces the system trust store for the Redis connection.
 

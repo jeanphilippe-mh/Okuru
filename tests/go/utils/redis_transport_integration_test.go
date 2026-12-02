@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -163,6 +164,41 @@ func TestRedisApplicationConnectionsUseVerifiedTLS(t *testing.T) {
 			}
 			if err := <-server; err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestRedisPasswordRequiresTLSBeforeDial(t *testing.T) {
+	poolTestConfig(t)
+	REDIS_PASSWORD = redisTLSExamplePassword
+	t.Setenv("OKURU_SHORTLINK_REDIS_DB", "1")
+	t.Cleanup(func() { _ = CloseShortLinkPool() })
+	redisDialContext = func(context.Context, string, string, ...redis.DialOption) (redis.Conn, error) {
+		return nil, errors.New("an unsafe Redis configuration reached the dialer")
+	}
+
+	shortLinks, err := shortPool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		dial func(context.Context) (redis.Conn, error)
+	}{
+		{name: "main pool", dial: NewPool().GetContext},
+		{name: "short link pool", dial: shortLinks.GetContext},
+		{name: "archive cleanup", dial: func(ctx context.Context) (redis.Conn, error) {
+			return cleanupConnection(ctx, time.Second)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, err := tc.dial(context.Background())
+			if conn != nil {
+				_ = conn.Close()
+			}
+			if err == nil || !strings.Contains(err.Error(), "TLS is required for password authentication") {
+				t.Fatalf("expected Redis password transport policy error, got %v", err)
 			}
 		})
 	}
