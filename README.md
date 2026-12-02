@@ -37,7 +37,7 @@ Okuru packages files as ZIP archives and encrypts them at rest with **age**. It 
 
 _To test :_
 * Drop the **cert.pem** and **key.pem** files in /Okuru directory. This is a mandatory to start HTTPS server.
-* Copy the .env.dist file to .env file or edit it with your configuration. 
+* Copy `.env.dist` to `.env` and review the settings for your installation. When enabling short links or configuring absolute API links, set `OKURU_SHORTLINK_PUBLIC_ORIGIN` to the HTTPS origin that serves your Okuru instance.
 * Source it (``set -a && source .env && set +a`` for example on linux).
 * **go build** and run ./Okuru .
 

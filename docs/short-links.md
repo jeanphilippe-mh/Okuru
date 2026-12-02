@@ -8,6 +8,12 @@ The root path handles both original secret tokens and short aliases. Exactly 22 
 
 Creation of short links is disabled unless both `OKURU_SHORTLINK_REDIS_DB` and `OKURU_SHORTLINK_PUBLIC_ORIGIN` are set. Issued aliases resolve through the configured short-link database, independently of the origin setting. The origin must be a canonical HTTPS origin with no credentials, path, query or fragment, for example `https://share.example.com`. It must be the origin that actually serves Okuru; the application does not infer it from request headers. The short-link database must be a different logical Redis database on the same server as `REDIS_DB`. Use a database reserved for this feature and never clear other applications' data.
 
+The portable `.env.dist` leaves `OKURU_SHORTLINK_PUBLIC_ORIGIN` empty.
+Set it to the HTTPS origin of your installation before enabling absolute
+links. The setting also supplies the origin for API links that carry share
+tokens in their paths. Check the existing value when upgrading from a copy
+of an older example.
+
 `OKURU_SHORTLINK_BITS` controls the randomness of newly created aliases. Set it to `128` for 22 characters or `256` for 43 characters; the default is `128`. Any other value prevents alias creation and the application falls back to the original long URL. Both sizes use the current `short_v2_` namespace. Changing the size setting does not affect unexpired aliases in that namespace. Restart the service after changing its environment file so the running process receives the new value.
 
 The Redis server must support `PEXPIRETIME` (Redis 7 or later) and `PXAT`; its account needs SELECT for both databases and permission for PEXPIRETIME in the primary database and EVAL/EVALSHA, TIME, DBSIZE, SET, STRLEN and GET in the short-link database. Lua commands are subject to Redis ACL checks. Verify actual Redis version, logical databases and ACLs before enabling. If configuration, access, capacity, cryptography or storage fails, share creation returns the original long URL instead of failing a share that has already been created.
