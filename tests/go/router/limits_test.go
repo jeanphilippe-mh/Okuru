@@ -77,6 +77,30 @@ func TestSmallBodyIsPreservedForHandler(t *testing.T) {
 	}
 }
 
+func TestSmallBodyAdmissionRejectsInvalidTrustedForwarding(t *testing.T) {
+	t.Setenv("OKURU_TRUSTED_PROXY_CIDRS", "127.0.0.1/32")
+	e := echo.New()
+	e.Use(testRequestLimits(time.Minute, time.Hour, time.Hour))
+	e.POST("/submit", func(c *echo.Context) error { return c.NoContent(http.StatusNoContent) })
+
+	for _, tc := range []struct {
+		address string
+		status  int
+	}{
+		{"unavailable", http.StatusBadRequest},
+		{"203.0.113.8", http.StatusNoContent},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/submit", strings.NewReader("message=example"))
+		req.RemoteAddr = "127.0.0.1:1234"
+		req.Header.Set("X-Forwarded-For", tc.address)
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		if rec.Code != tc.status {
+			t.Errorf("forwarding %q returned status %d, want %d", tc.address, rec.Code, tc.status)
+		}
+	}
+}
+
 func TestSmallBodyCapacityLeavesShortRoutesAvailable(t *testing.T) {
 	e := echo.New()
 	e.Use(testRequestLimits(time.Minute, time.Hour, time.Hour))

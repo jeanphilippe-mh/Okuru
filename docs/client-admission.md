@@ -4,6 +4,10 @@ The admission helpers provide address buckets and Redis-backed, fixed-window cou
 
 When `OKURU_TRUSTED_PROXY_CIDRS` is unset or empty, client-provided forwarding headers are ignored. The distributed `.env.dist` configures `127.0.0.1/32` for a local reverse proxy; remove or change that value if it does not match your deployment. List only reverse proxies known to overwrite or append the actual client's address to `X-Forwarded-For`. Use explicit `/32` or `/128` proxy addresses, never untrusted client ranges. Validate the deployed proxy's forwarding behavior before enabling trust: a trusted proxy that forwards an unmodified header makes its value forgeable. Malformed configuration and forwarded chains fail closed. IPv6 client addresses are grouped by `/64` for admission; logs retain the validated full address.
 
+The small-body and ZIP download budgets return HTTP 400 when a trusted
+proxy supplies an invalid forwarding chain. A trusted proxy that supplies
+no forwarding header still uses the shared budget.
+
 ## Direct Apache reverse proxy
 
 The following is an example for a topology where external visitors connect **directly** to Apache and Apache alone proxies to Okuru on `127.0.0.1`. It is not suitable as written for a CDN, load balancer, another proxy in front of Apache, or a deployment where another local process may reach Okuru. Inspect the effective virtual-host, included files, Apache version and loaded modules first. In particular, `mod_remoteip` can replace Apache's client address from an inbound header; an unsafe `RemoteIPHeader` configuration can therefore falsify the value forwarded to Okuru. Confirm that `RemoteIP*`, `RequestHeader` and `ProxyAddHeaders` directives from all included configurations have the intended effects before any change.

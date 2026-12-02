@@ -81,6 +81,20 @@ func TestDedicatedResumeRejectsClassicArchiveMetadataWithoutChangingSession(t *t
 	}
 }
 
+func TestArchiveAdmissionRejectsInvalidTrustedForwarding(t *testing.T) {
+	t.Setenv("OKURU_TRUSTED_PROXY_CIDRS", "127.0.0.1/32")
+	e := echo.New()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set("X-Forwarded-For", "unavailable")
+
+	release, err := admitArchiveDownload(e.NewContext(req, httptest.NewRecorder()), "archive.zip")
+	fault, ok := errors.AsType[*echo.HTTPError](err)
+	if release != nil || !ok || fault.Code != http.StatusBadRequest {
+		t.Fatalf("unexpected archive admission result: %v", err)
+	}
+}
+
 func TestArchiveCapacityPreservesViewsAndContinuation(t *testing.T) {
 	conn := configureCompatibilityRedis(t)
 	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
