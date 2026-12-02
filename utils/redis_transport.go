@@ -79,6 +79,9 @@ func (config redisPoolConfig) transport() (redisTransport, error) {
 		if !transport.localhost && !ip.Unmap().IsLoopback() {
 			return redisTransport{}, errors.New("Redis TLS is required for non-loopback connections")
 		}
+		if config.password != "" {
+			return redisTransport{}, errors.New("Redis TLS is required for password authentication")
+		}
 	case "true":
 		transport.tls = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: name}
 		if config.tlsCAFile != "" {
