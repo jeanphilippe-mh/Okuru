@@ -98,9 +98,9 @@ func TestArchiveCapacityPreservesViewsAndContinuation(t *testing.T) {
 		t.Helper()
 		var releases []func()
 		for range maxDownloadsPerArchive {
-			release := archiveDownloads.TryAcquire(capacityRequest, archiveName)
-			if release == nil {
-				t.Fatal("could not reserve download capacity")
+			release, err := archiveDownloads.TryAcquire(capacityRequest, archiveName)
+			if err != nil || release == nil {
+				t.Fatalf("could not reserve download capacity: %v", err)
 			}
 			releases = append(releases, release)
 		}
