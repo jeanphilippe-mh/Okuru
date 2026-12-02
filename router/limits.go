@@ -183,7 +183,10 @@ func bufferSmallRequestBody(c *echo.Context) error {
 	if r.ContentLength > bodyLimit {
 		return echo.NewHTTPError(http.StatusRequestEntityTooLarge, "Request body too large")
 	}
-	release := smallBodyReads.TryAcquire(r, "")
+	release, err := smallBodyReads.TryAcquire(r, "")
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "Invalid client address")
+	}
 	if release == nil {
 		c.Response().Header().Set(echo.HeaderRetryAfter, "1")
 		return echo.NewHTTPError(http.StatusServiceUnavailable, "Request body capacity is busy")

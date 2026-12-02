@@ -85,9 +85,9 @@ func TestSmallBodyCapacityLeavesShortRoutesAvailable(t *testing.T) {
 	capacityRequest := httptest.NewRequest(http.MethodPost, "/submit", nil)
 	capacityRequest.RemoteAddr = "127.0.0.1:1234"
 	for range maxConcurrentSmallReads {
-		release := smallBodyReads.TryAcquire(capacityRequest, "")
-		if release == nil {
-			t.Fatal("could not reserve small-body capacity")
+		release, err := smallBodyReads.TryAcquire(capacityRequest, "")
+		if err != nil || release == nil {
+			t.Fatalf("could not reserve small-body capacity: %v", err)
 		}
 		defer release()
 	}

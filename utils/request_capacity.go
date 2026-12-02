@@ -22,12 +22,16 @@ func NewRequestCapacity(total, perClient, perResource int) *RequestCapacity {
 }
 
 // TryAcquire returns a release function to call once, or nil at capacity.
-// Shared proxies and unavailable identities remain subject to the global
-// budget and any resource budget, with no fabricated per-visitor identity.
-func (b *RequestCapacity) TryAcquire(r *http.Request, resource string) func() {
+// Invalid forwarding metadata from a trusted proxy returns an error. Shared
+// peers and trusted proxies without forwarding metadata use the global and
+// resource budgets without a per-visitor identity.
+func (b *RequestCapacity) TryAcquire(r *http.Request, resource string) (func(), error) {
 	var client string
 	if b.maxPerClient > 0 {
 		address, _, forwarded, trustedPeer, err := resolveClientAddress(r)
+		if err != nil && trustedPeer {
+			return nil, err
+		}
 		if err == nil && (!trustedPeer || forwarded) {
 			if identity := clientAddressBucket(address); !SharedClientIdentity(identity) {
 				client = identity
@@ -42,7 +46,7 @@ func (b *RequestCapacity) TryAcquire(r *http.Request, resource string) func() {
 	if b.total >= b.maxTotal ||
 		(client != "" && b.perClient[client] >= b.maxPerClient) ||
 		(resource != "" && b.perResource[resource] >= b.maxPerResource) {
-		return nil
+		return nil, nil
 	}
 	b.total++
 	if client != "" {
@@ -57,7 +61,7 @@ func (b *RequestCapacity) TryAcquire(r *http.Request, resource string) func() {
 		b.total--
 		releaseRequestCapacity(b.perClient, client)
 		releaseRequestCapacity(b.perResource, resource)
-	}
+	}, nil
 }
 
 func releaseRequestCapacity(active map[string]int, key string) {

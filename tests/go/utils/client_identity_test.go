@@ -23,25 +23,33 @@ func TestRequestCapacityCombinesSharedAndScopedLimits(t *testing.T) {
 	proxy.RemoteAddr = "127.0.0.1:4443"
 
 	capacity := NewRequestCapacity(3, 1, 1)
-	first := capacity.TryAcquire(direct, "archive-1")
-	second := capacity.TryAcquire(proxy, "archive-2")
-	third := capacity.TryAcquire(proxy, "archive-3")
+	acquire := func(r *http.Request, resource string) func() {
+		t.Helper()
+		release, err := capacity.TryAcquire(r, resource)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return release
+	}
+	first := acquire(direct, "archive-1")
+	second := acquire(proxy, "archive-2")
+	third := acquire(proxy, "archive-3")
 	if first == nil || second == nil || third == nil {
 		t.Fatal("separate archives and shared proxy requests must have capacity")
 	}
 	defer first()
 	defer third()
-	if capacity.TryAcquire(proxy, "archive-4") != nil {
+	if acquire(proxy, "archive-4") != nil {
 		t.Fatal("global limit not enforced")
 	}
 	second()
-	if capacity.TryAcquire(direct, "archive-4") != nil {
+	if acquire(direct, "archive-4") != nil {
 		t.Fatal("public client limit not enforced")
 	}
-	if capacity.TryAcquire(proxy, "archive-1") != nil {
+	if acquire(proxy, "archive-1") != nil {
 		t.Fatal("archive limit not enforced")
 	}
-	reacquired := capacity.TryAcquire(proxy, "archive-2")
+	reacquired := acquire(proxy, "archive-2")
 	if reacquired == nil {
 		t.Fatal("released capacity was not restored")
 	}
@@ -57,9 +65,9 @@ func TestRequestCapacityLeavesUnattributedTrustedProxyUnscoped(t *testing.T) {
 	r.RemoteAddr = "203.0.113.8:1234"
 	capacity := NewRequestCapacity(2, 1, 0)
 	for range 2 {
-		release := capacity.TryAcquire(r, "")
-		if release == nil {
-			t.Fatal("proxy without attributed client incorrectly used a per-client limit")
+		release, err := capacity.TryAcquire(r, "")
+		if err != nil || release == nil {
+			t.Fatalf("proxy without attributed client incorrectly used a per-client limit: %v", err)
 		}
 		defer release()
 	}
