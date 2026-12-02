@@ -32,6 +32,28 @@ type shortLinkCaptureRenderer struct {
 	previewDelete string
 }
 
+func TestShareOriginIsUnsetInPortableConfig(t *testing.T) {
+	const key = "OKURU_SHORTLINK_PUBLIC_ORIGIN"
+	raw, err := os.ReadFile("../.env.dist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var assignments int
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		name, value, found := strings.Cut(strings.TrimSpace(line), "=")
+		if !found || name != key {
+			continue
+		}
+		assignments++
+		if value != `""` {
+			t.Error("portable configuration must leave the public origin empty")
+		}
+	}
+	if assignments != 1 {
+		t.Fatalf("portable configuration contains %d public origin assignments, want one", assignments)
+	}
+}
+
 func (r *shortLinkCaptureRenderer) Render(_ *echo.Context, w io.Writer, name string, data interface{}) error {
 	if name == "confirm.html" {
 		values, ok := data.(pongo2.Context)
