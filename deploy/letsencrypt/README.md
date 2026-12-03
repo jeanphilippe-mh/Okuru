@@ -15,6 +15,8 @@ sudo env CF_ZONE_ID="$zone_id" /usr/local/libexec/okuru/TLSA_jeanphilippe.io.sh 
 sudo env CF_ZONE_ID="$zone_id" /usr/local/libexec/okuru/TLSA_jeanphilippe.io.sh --dry-run
 ```
 
+On upgrade, let any running TLSA update finish before installing the new script. The default lock directory is now `/run/okuru-tlsa`, which the script creates as root with mode `0700` under the protected `/run` directory. Update any separate scheduled or manual wrapper to use the same lock path. An `OKURU_TLSA_LOCK_DIR` override must use an existing protected parent and the physical absolute path, with no symbolic links in its directory chain.
+
 ## Enable the renewal hook
 
 After reviewing the preview, create a root-owned hook at `/etc/letsencrypt/renewal-hooks/deploy/okuru-tlsa` with the contents below. Set the actual zone ID here so that scheduled renewals have it too. If this server already has a hook for the script, update that hook in place to keep a single registration.
