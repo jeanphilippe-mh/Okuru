@@ -59,7 +59,7 @@ LOG_FILE="${LOG_FILE:-/var/log/letsencrypt/update_tlsa.log}"
 # confirmation polling; failed or ambiguous writes are not blindly repeated.
 TIMEOUT="${TIMEOUT:-30}"
 MAX_RETRIES="${MAX_RETRIES:-3}"
-LOCK_DIR="${OKURU_TLSA_LOCK_DIR:-/run/lock/okuru-tlsa}"
+LOCK_DIR="${OKURU_TLSA_LOCK_DIR:-/run/okuru-tlsa}"
 LOG_TLSA=false
 DRY_RUN=false
 DIAGNOSTIC=false
@@ -520,10 +520,35 @@ function update_domain {
 # this host from running simultaneously, but cannot lock other machines or the
 # Cloudflare dashboard; snapshot comparison reduces but cannot eliminate races.
 
+# Walk down from the filesystem root before creating the lock directory. A
+# trusted sticky ancestor can protect an existing, trusted child from being
+# replaced, but the immediate parent must also prevent others from creating
+# the lock directory first.
+function verify_lock_parent {
+  local parent=$1 path=/ component owner mode
+  local -a components=()
+  IFS=/ read -r -a components <<< "${parent#/}"
+  for component in '' "${components[@]}"; do
+    [[ -z "$component" ]] || path="${path%/}/$component"
+    [[ -d "$path" && ! -L "$path" ]] || return 1
+    IFS=' ' read -r owner mode < <(stat -c '%u %a' -- "$path" 2>/dev/null || stat -f '%u %Lp' "$path" 2>/dev/null) || return 1
+    [[ ( "$owner" == 0 || "$owner" == "$EUID" ) && "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
+    if (( (8#$mode & 022) != 0 )); then
+      [[ "$path" != "$parent" && -k "$path" ]] || return 1
+    fi
+  done
+}
+
 function acquire_lock {
-  local mode
+  local mode parent
   command -v flock >/dev/null 2>&1 || { log_event ERROR "ERROR: Required command flock not found."; return 1; }
-  [[ "$LOCK_DIR" == /* ]] || { log_event ERROR "ERROR: Lock directory must be absolute."; return 1; }
+  if [[ "$LOCK_DIR" != /* || "$LOCK_DIR" == */ || "$LOCK_DIR" == *//* ||
+        "$LOCK_DIR/" == *"/./"* || "$LOCK_DIR/" == *"/../"* || "$LOCK_DIR" == *[[:cntrl:]]* ]]; then
+    log_event ERROR "ERROR: Lock directory must be a canonical absolute path."
+    return 1
+  fi
+  parent=${LOCK_DIR%/*}
+  verify_lock_parent "${parent:-/}" || { log_event ERROR "ERROR: Unsafe lock parent."; return 1; }
   mkdir -m 700 -- "$LOCK_DIR" 2>/dev/null || [[ -d "$LOCK_DIR" ]] || return 1
   [[ -d "$LOCK_DIR" && ! -L "$LOCK_DIR" && -O "$LOCK_DIR" ]] || { log_event ERROR "ERROR: Unsafe lock directory."; return 1; }
   mode=$(stat -c '%a' -- "$LOCK_DIR" 2>/dev/null || stat -f '%Lp' "$LOCK_DIR" 2>/dev/null) || return 1

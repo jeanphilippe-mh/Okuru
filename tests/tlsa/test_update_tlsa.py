@@ -211,7 +211,7 @@ class TLSAOfflineTests(unittest.TestCase):
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='tlsa-offline-')
-        root = pathlib.Path(self.temp.name)
+        root = pathlib.Path(self.temp.name).resolve()
         self.addCleanup(self.temp.cleanup)
         bindir = root / 'bin'
         bindir.mkdir()
@@ -485,6 +485,60 @@ class TLSAOfflineTests(unittest.TestCase):
             calls = self.run_script(mode='existing', success=False)
             self.assertFalse(calls)
             self.assertRegex(self.last_output.lower(), r'(another|running|lock|occup)')
+
+    def test_lock_is_created_in_private_parent_below_sticky_ancestor(self):
+        shared = self.lock_dir.parent / 'shared'
+        shared.mkdir()
+        shared.chmod(0o1777)
+        private = shared / 'private'
+        private.mkdir(mode=0o700)
+        lock_dir = private / 'tlsa'
+
+        calls = self.run_script('--dry-run', env={'OKURU_TLSA_LOCK_DIR': str(lock_dir)})
+
+        self.assertTrue(calls)
+        self.assertTrue(all(call['method'] == 'GET' for call in calls))
+        self.assertEqual(lock_dir.stat().st_mode & 0o777, 0o700)
+        self.assertTrue((lock_dir / 'lock').is_file())
+
+    def test_lock_rejects_shared_direct_parent_before_creation(self):
+        parent = self.lock_dir.parent / 'shared'
+        parent.mkdir()
+        parent.chmod(0o1777)
+        lock_dir = parent / 'tlsa'
+
+        calls = self.run_script('--dry-run', success=False,
+                                env={'OKURU_TLSA_LOCK_DIR': str(lock_dir)})
+
+        self.assertFalse(calls)
+        self.assertIn('Unsafe lock parent.', self.last_console)
+        self.assertFalse(lock_dir.exists())
+
+    def test_lock_rejects_nonsticky_writable_ancestor_before_creation(self):
+        shared = self.lock_dir.parent / 'shared'
+        shared.mkdir()
+        shared.chmod(0o777)
+        private = shared / 'private'
+        private.mkdir(mode=0o700)
+        lock_dir = private / 'tlsa'
+
+        calls = self.run_script('--dry-run', success=False,
+                                env={'OKURU_TLSA_LOCK_DIR': str(lock_dir)})
+
+        self.assertFalse(calls)
+        self.assertIn('Unsafe lock parent.', self.last_console)
+        self.assertFalse(lock_dir.exists())
+
+    def test_lock_rejects_symlink_parent_before_creation(self):
+        alias = self.lock_dir.parent / 'alias'
+        alias.symlink_to(self.lock_dir, target_is_directory=True)
+
+        calls = self.run_script('--dry-run', success=False,
+                                env={'OKURU_TLSA_LOCK_DIR': str(alias / 'tlsa')})
+
+        self.assertFalse(calls)
+        self.assertIn('Unsafe lock parent.', self.last_console)
+        self.assertFalse((self.lock_dir / 'tlsa').exists())
 
     def test_unwritable_log_stops_before_dns_mutation(self):
         # A directory cannot be opened for append even when tests run as root.
