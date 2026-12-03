@@ -24,6 +24,7 @@ func poolTestConfig(t *testing.T) {
 	oldDial := redisDialContext
 	t.Setenv("REDIS_TLS", "false")
 	t.Setenv("REDIS_TLS_CA_FILE", "")
+	t.Setenv("REDIS_TLS_SERVER_NAME", "")
 	_ = CloseRedisPool()
 	REDIS_HOST, REDIS_PORT, REDIS_PASSWORD, REDIS_DB = "127.0.0.1", "6379", "", "0"
 	t.Cleanup(func() {
