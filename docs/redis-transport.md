@@ -29,15 +29,27 @@ REDIS_PORT=6380
 REDIS_TLS=true
 ```
 
-Okuru supports TLS 1.2 and later and checks the certificate chain and the
-`REDIS_HOST` identity. Use a DNS name listed in the certificate's Subject
-Alternative Name (SAN), or an IP address listed as an IP SAN. The same
-verification applies to TLS on loopback. The example uses the platform trust
-store. If Redis uses a private CA, install its root in that store or set
-`REDIS_TLS_CA_FILE` to the absolute path of a PEM bundle that the Okuru service
-account can read. When specified, that bundle is the complete set of trust
-anchors for Redis. An unreadable file or a bundle with no certificates causes
-the connection to fail.
+Okuru supports TLS 1.2 and later and checks the certificate chain and identity.
+By default the expected identity is `REDIS_HOST`. When the address and certificate
+identity differ, set `REDIS_TLS_SERVER_NAME` to a DNS name or IP address covered
+by the certificate's Subject Alternative Names. This setting requires TLS. It
+sets the verified identity and, for DNS names, the SNI sent to Redis. The dial
+address still comes from `REDIS_HOST`.
+For example, Redis can listen only on loopback and serve a certificate issued
+for a public DNS name:
+
+```sh
+REDIS_HOST=127.0.0.1
+REDIS_PORT=6379
+REDIS_TLS=true
+REDIS_TLS_SERVER_NAME=share.example.com
+```
+
+The examples use the platform trust store. If Redis uses a private CA, install
+its root in that store or set `REDIS_TLS_CA_FILE` to the absolute path of a PEM
+bundle readable by the Okuru service account. When specified, that bundle is
+the complete set of trust anchors for Redis. An unreadable file or a bundle
+with no certificates causes the connection to fail.
 
 Keep the Redis password in the service's existing protected configuration.
 TLS settings apply to Redis alone. The HTTPS settings for the public share
@@ -47,6 +59,6 @@ After restarting Okuru with the connection settings, check that its `/ready`
 endpoint returns HTTP 200. If readiness fails, check reachability of the TLS
 port, the endpoint name or IP in the certificate, service access to the CA
 bundle, and Redis credentials. If short links are enabled, create and resolve
-one to verify the separate Redis database. Redis host, TLS mode and CA path
-are included in the pool configuration, so changing the configuration replaces
-the previous pool.
+one to verify the separate Redis database. Redis host, TLS mode, certificate
+identity and CA path are included in the pool configuration, so changing the
+configuration replaces the previous pool.

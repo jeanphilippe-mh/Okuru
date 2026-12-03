@@ -12,7 +12,7 @@ func TestRedisTransportPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		name, host, port, mode, caFile, password string
 		wantLocalhost                            bool
-		wantServerName, wantError                string
+		tlsName, wantServerName, wantError       string
 	}{
 		{name: "default localhost", host: "localhost", port: "6379", wantLocalhost: true},
 		{name: "absolute localhost", host: "LOCALHOST.", port: "6379", wantLocalhost: true},
@@ -29,13 +29,17 @@ func TestRedisTransportPolicy(t *testing.T) {
 		{name: "remote TLS", host: "redis.internal.", port: "6380", mode: "true", wantServerName: "redis.internal"},
 		{name: "remote IP TLS", host: "2001:db8::20", port: "6380", mode: "true", wantServerName: "2001:db8::20"},
 		{name: "local TLS with password", host: "localhost", port: "6380", mode: "true", password: redisTLSExamplePassword, wantLocalhost: true, wantServerName: "localhost"},
+		{name: "local TLS with distinct identity", host: "127.0.0.1", port: "6379", mode: "true", tlsName: "redis.example.test.", wantServerName: "redis.example.test"},
+		{name: "server name without TLS", host: "localhost", port: "6379", tlsName: "redis.example.test", wantError: "REDIS_TLS_SERVER_NAME requires Redis TLS"},
+		{name: "server name with port", host: "localhost", port: "6379", mode: "true", tlsName: "redis.example.test:6379", wantError: "Invalid REDIS_TLS_SERVER_NAME"},
+		{name: "empty server identity", host: "localhost", port: "6379", mode: "true", tlsName: ".", wantError: "Invalid REDIS_TLS_SERVER_NAME"},
 		{name: "invalid mode", host: "localhost", port: "6379", mode: "tru", wantError: "must be true or false"},
 		{name: "CA without TLS", host: "localhost", port: "6379", caFile: "unused.pem", wantError: "requires Redis TLS"},
 		{name: "invalid hostname", host: "redis://localhost", port: "6379", wantError: "Invalid Redis host"},
 		{name: "invalid port", host: "localhost", port: "65536", wantError: "Invalid Redis port"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			config := redisPoolConfig{host: tc.host, port: tc.port, tlsMode: tc.mode, tlsCAFile: tc.caFile, password: tc.password}
+			config := redisPoolConfig{host: tc.host, port: tc.port, tlsMode: tc.mode, tlsName: tc.tlsName, tlsCAFile: tc.caFile, password: tc.password}
 			transport, err := config.transport()
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) {

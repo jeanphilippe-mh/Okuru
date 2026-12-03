@@ -19,13 +19,14 @@ const redisConnectTimeout = 3 * time.Second
 
 type redisPoolConfig struct {
 	host, port, password, database string
-	tlsMode, tlsCAFile             string
+	tlsMode, tlsCAFile, tlsName    string
 }
 
 func currentRedisPoolConfig(database string) redisPoolConfig {
 	return redisPoolConfig{
 		host: REDIS_HOST, port: REDIS_PORT, password: REDIS_PASSWORD, database: database,
 		tlsMode: os.Getenv("REDIS_TLS"), tlsCAFile: os.Getenv("REDIS_TLS_CA_FILE"),
+		tlsName: os.Getenv("REDIS_TLS_SERVER_NAME"),
 	}
 }
 
@@ -76,6 +77,9 @@ func (config redisPoolConfig) transport() (redisTransport, error) {
 		if config.tlsCAFile != "" {
 			return redisTransport{}, errors.New("REDIS_TLS_CA_FILE requires Redis TLS")
 		}
+		if config.tlsName != "" {
+			return redisTransport{}, errors.New("REDIS_TLS_SERVER_NAME requires Redis TLS")
+		}
 		if !transport.localhost && !ip.Unmap().IsLoopback() {
 			return redisTransport{}, errors.New("Redis TLS is required for non-loopback connections")
 		}
@@ -83,6 +87,13 @@ func (config redisPoolConfig) transport() (redisTransport, error) {
 			return redisTransport{}, errors.New("Redis TLS is required for password authentication")
 		}
 	case "true":
+		if config.tlsName != "" {
+			name = strings.TrimSuffix(config.tlsName, ".")
+			_, ipErr := netip.ParseAddr(name)
+			if name == "" || strings.ContainsAny(name, " \t\r\n/\\%[]") || (ipErr != nil && strings.Contains(name, ":")) {
+				return redisTransport{}, errors.New("Invalid REDIS_TLS_SERVER_NAME")
+			}
+		}
 		transport.tls = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: name}
 		if config.tlsCAFile != "" {
 			pem, err := os.ReadFile(config.tlsCAFile)

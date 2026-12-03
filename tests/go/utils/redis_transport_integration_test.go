@@ -32,7 +32,7 @@ type redisTLSFixture struct {
 	caFile   string
 }
 
-func newRedisTLSFixture(t *testing.T) redisTLSFixture {
+func newRedisTLSFixture(t *testing.T, name string) redisTLSFixture {
 	t.Helper()
 	now := time.Now()
 	ca := &x509.Certificate{
@@ -53,7 +53,7 @@ func newRedisTLSFixture(t *testing.T) redisTLSFixture {
 		t.Fatal(err)
 	}
 	leaf := &x509.Certificate{
-		SerialNumber: big.NewInt(2), DNSNames: []string{"localhost"},
+		SerialNumber: big.NewInt(2), DNSNames: []string{name},
 		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
@@ -124,12 +124,14 @@ func (fixture redisTLSFixture) serveRedis(database string) error {
 
 func TestRedisApplicationConnectionsUseVerifiedTLS(t *testing.T) {
 	poolTestConfig(t)
-	fixture := newRedisTLSFixture(t)
+	const certificateName = "redis.example.test"
+	fixture := newRedisTLSFixture(t, certificateName)
 	t.Setenv("REDIS_TLS", "true")
 	t.Setenv("REDIS_TLS_CA_FILE", fixture.caFile)
+	t.Setenv("REDIS_TLS_SERVER_NAME", certificateName)
 	t.Setenv("OKURU_SHORTLINK_REDIS_DB", "12")
 	t.Cleanup(func() { _ = CloseShortLinkPool() })
-	REDIS_HOST, REDIS_PASSWORD, REDIS_DB = "localhost", redisTLSExamplePassword, "11"
+	REDIS_HOST, REDIS_PASSWORD, REDIS_DB = "127.0.0.1", redisTLSExamplePassword, "11"
 	_, REDIS_PORT, _ = net.SplitHostPort(fixture.listener.Addr().String())
 
 	for _, tc := range []struct {
@@ -205,14 +207,15 @@ func TestRedisPasswordRequiresTLSBeforeDial(t *testing.T) {
 }
 
 func TestRedisTLSRejectsUnverifiedPeers(t *testing.T) {
-	fixture := newRedisTLSFixture(t)
+	fixture := newRedisTLSFixture(t, "localhost")
 	_, port, _ := net.SplitHostPort(fixture.listener.Addr().String())
 	for _, tc := range []struct {
-		name, host, caFile string
-		nameMustMismatch   bool
+		name, host, caFile, tlsName string
+		nameMustMismatch            bool
 	}{
 		{name: "untrusted authority", host: "localhost"},
 		{name: "hostname mismatch", host: "127.0.0.1", caFile: fixture.caFile, nameMustMismatch: true},
+		{name: "explicit hostname mismatch", host: "127.0.0.1", caFile: fixture.caFile, tlsName: "wrong.example.test", nameMustMismatch: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := make(chan error, 1)
@@ -224,7 +227,7 @@ func TestRedisTLSRejectsUnverifiedPeers(t *testing.T) {
 				}
 				server <- err
 			}()
-			config := redisPoolConfig{host: tc.host, port: port, database: "0", password: redisTLSExamplePassword, tlsMode: "true", tlsCAFile: tc.caFile}
+			config := redisPoolConfig{host: tc.host, port: port, database: "0", password: redisTLSExamplePassword, tlsMode: "true", tlsName: tc.tlsName, tlsCAFile: tc.caFile}
 			client, err := config.dial(context.Background(), time.Second, time.Second)
 			if client != nil {
 				_ = client.Close()
