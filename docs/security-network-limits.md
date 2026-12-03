@@ -46,6 +46,11 @@ does not prove which configuration is active.
   non-upload request bodies additionally have 30 seconds to arrive. A transfer
   that reaches a deadline can fail; operators supporting slower large transfers
   must choose higher positive durations and ensure their proxy permits them.
+- An HTTP/1 response sent before the request body is fully read closes the
+  connection and expires its read deadline. This also applies to responses
+  served ahead of the request limits, including health checks and rejected
+  uploads. Fully consumed requests can reuse their connection. HTTP/2 keeps
+  its per-stream handling.
 
 Durations use Go's `time.ParseDuration` syntax. Empty values select the defaults;
 invalid, zero and negative values cause startup to fail rather than silently
