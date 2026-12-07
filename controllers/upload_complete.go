@@ -2,9 +2,11 @@ package controllers
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
+
 	"github.com/jeanphilippe-mh/Okuru/utils"
 	"github.com/labstack/echo/v5"
-	"net/http"
 )
 
 func CompleteUploadSession(c *echo.Context) error {
@@ -45,6 +47,14 @@ func CompleteUploadSession(c *echo.Context) error {
 	if err != nil {
 		return UploadSessionErrorResponse(c, err)
 	}
+	quota, err := utils.ReserveFinalArchiveStorage(utils.FILEFOLDER, s.Total, len(files))
+	if err != nil {
+		if errors.Is(err, utils.ErrStorageCapacity) {
+			return uploadSessionHTTPResponse(c, http.StatusInsufficientStorage, "insufficient_storage")
+		}
+		return echo.ErrServiceUnavailable
+	}
+	defer quota.Release()
 	err = publishPreparedFile(c, s, bearer, files)
 	if result, e := echo.UnwrapResponse(c.Response()); e == nil && result.Status == http.StatusCreated {
 		_ = utils.ReleaseUploadParts(id)

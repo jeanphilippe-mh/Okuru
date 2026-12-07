@@ -58,8 +58,12 @@ func getUploadParts(s *UploadSession) (*uploadPartSet, error) {
 	if s == nil || s.Metadata == nil || s.Mode != "blocks" {
 		return nil, uploadSessionError("wrong_mode")
 	}
+	generation := sessionGeneration()
+	if !validUploadID(s.ID) || generation == "" {
+		return nil, uploadSessionError("unavailable")
+	}
 	set := localPartSet(s.ID)
-	if set == nil || set.generation != sessionGeneration() {
+	if set != nil && set.generation != generation {
 		return nil, uploadSessionError("unavailable")
 	}
 	return set, nil
@@ -72,14 +76,16 @@ func AppendUploadPart(ctx context.Context, s *UploadSession, bearer string, inde
 	if err != nil {
 		return 0, err
 	}
-	if index < 0 || index >= len(set.files) {
+	if index < 0 || index >= len(s.Metadata.Files) {
 		return 0, uploadSessionError("not_found")
 	}
 	if s.State != "open" && s.State != "receiving" {
 		return 0, uploadSessionError("busy")
 	}
-	if err := set.reconcile(ctx, s.ID, bearer); err != nil {
-		return 0, err
+	if set != nil {
+		if err := set.reconcile(ctx, s.ID, bearer); err != nil {
+			return 0, err
+		}
 	}
 	pos, err := ConfirmedUploadOffset(ctx, s.ID, bearer, index)
 	if err != nil {
@@ -114,8 +120,30 @@ func AppendUploadPart(ctx context.Context, s *UploadSession, bearer string, inde
 	if limit == 0 {
 		return pos, uploadSessionError("too_large")
 	}
-	if set.count >= maxUploadParts {
+	if set != nil && set.count >= maxUploadParts {
 		return pos, uploadSessionError("part_limit")
+	}
+	// A declared length bounds the new disk write. With no Content-Length, only
+	// this request's bounded PATCH size is reserved and never the manifest size.
+	if declared >= 0 {
+		if declared == 0 {
+			return pos, uploadSessionError("invalid_request")
+		}
+		limit = declared
+	}
+	if err := checkUploadPartVolume(FILEFOLDER, 3); err != nil {
+		return pos, err
+	}
+	quota, err := reserveUploadStorage(FILEFOLDER, "", limit, 0, 1)
+	if err != nil {
+		return pos, err
+	}
+	defer quota.Release()
+	if set == nil {
+		set, err = prepareUploadPartsLocked(ctx, s)
+		if err != nil {
+			return pos, err
+		}
 	}
 	tmp, err := os.CreateTemp(set.dir, ".receiving-")
 	if err != nil {
