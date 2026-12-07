@@ -200,48 +200,6 @@ func archiveNameFromToken(token string) (string, error) {
 	return id.String() + ".zip", nil
 }
 
-// Keep expensive password-derived archive work bounded per client and per
-// share, across processes. The Redis keys contain hashed identities, never
-// bearer keys or passwords. A refusal must occur before a view is claimed.
-func admitArchiveKDF(c *echo.Context, shareID string, resume bool) error {
-	action := "file_kdf_upload"
-	perOrigin, shareAction, perShare := 6, "file_kdf_share", 4
-	if shareID != "" {
-		action = "file_kdf_download"
-	}
-	if resume {
-		action, perOrigin = "file_kdf_resume", 8
-		shareAction, perShare = "file_kdf_resume_share", 8
-	}
-	allowed, err := AllowClientAction(c.Request(), action, perOrigin, 24, time.Minute)
-	if err != nil {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "Archive password processing is unavailable")
-	}
-	if !allowed {
-		c.Response().Header().Set("Retry-After", "60")
-		return echo.NewHTTPError(http.StatusTooManyRequests, "Archive password processing limit reached")
-	}
-	if shareID != "" {
-		allowed, err = AllowIdentityAction(shareID, shareAction, perShare, 24, time.Minute)
-		if err != nil {
-			return echo.NewHTTPError(http.StatusServiceUnavailable, "Archive password processing is unavailable")
-		}
-		if !allowed {
-			c.Response().Header().Set("Retry-After", "60")
-			return echo.NewHTTPError(http.StatusTooManyRequests, "Archive password processing limit reached")
-		}
-	}
-	allowed, err = AllowIdentityAction("global", "file_kdf_all", 24, 24, time.Minute)
-	if err != nil {
-		return echo.NewHTTPError(http.StatusServiceUnavailable, "Archive password processing is unavailable")
-	}
-	if !allowed {
-		c.Response().Header().Set("Retry-After", "60")
-		return echo.NewHTTPError(http.StatusTooManyRequests, "Archive password processing limit reached")
-	}
-	return nil
-}
-
 func DownloadFile(context *echo.Context) error {
 	dataContext := NewDataContext()
 	// Retrieve the CSRF token
@@ -287,21 +245,14 @@ func DownloadFile(context *echo.Context) error {
 	var releaseKDF func()
 	needsKDF := preview.ArchiveFormat == ArchiveFormatAgeUserPassword && password != ""
 	if needsKDF {
-		reserved, release, reserveErr := ReserveArchiveKDF(context.Request().Context())
+		shareID, _, _ := ParseToken(f.FileKey) // archiveNameFromToken already validated it.
+		reserved, release, reserveErr := reserveAdmittedArchiveKDF(context, shareID, false)
 		if reserveErr != nil {
-			if errors.Is(reserveErr, ErrArchiveKDFBusy) {
-				context.Response().Header().Set("Retry-After", "1")
-				return echo.NewHTTPError(http.StatusServiceUnavailable, "Archive password processing is busy")
-			}
-			return echo.NewHTTPError(http.StatusServiceUnavailable, "Download is unavailable")
+			return reserveErr
 		}
 		releaseKDF = release
 		defer releaseKDF()
 		context.SetRequest(context.Request().WithContext(reserved))
-		shareID, _, _ := ParseToken(f.FileKey) // archiveNameFromToken already validated it.
-		if err := admitArchiveKDF(context, shareID, false); err != nil {
-			return err
-		}
 	}
 
 	claim, retrieveErr := ClaimFileDownload(f)
@@ -636,22 +587,13 @@ func addFile(context *echo.Context, mode fileUploadMode) error {
 	archiveFormat := ArchiveFormatAgeUserPassword
 	var releaseUploadKDF func()
 	if provided {
-		reserved, release, reserveErr := ReserveArchiveKDF(context.Request().Context())
+		reserved, release, reserveErr := reserveAdmittedArchiveKDF(context, "", false)
 		if reserveErr != nil {
-			if errors.Is(reserveErr, ErrArchiveKDFBusy) {
-				context.Response().Header().Set("Retry-After", "1")
-			}
-			return fail(http.StatusServiceUnavailable, "Archive password processing is busy")
+			return fail(reserveErr.Code, fmt.Sprint(reserveErr.Message))
 		}
 		releaseUploadKDF = release
 		defer releaseUploadKDF()
 		context.SetRequest(context.Request().WithContext(reserved))
-		if err := admitArchiveKDF(context, "", false); err != nil {
-			if httpErr, ok := err.(*echo.HTTPError); ok && httpErr.Code == http.StatusTooManyRequests {
-				return fail(http.StatusTooManyRequests, "Archive password processing limit reached")
-			}
-			return fail(http.StatusServiceUnavailable, "Archive password processing is unavailable")
-		}
 	}
 	if !provided {
 		archiveFormat = ArchiveFormatAgeHybrid

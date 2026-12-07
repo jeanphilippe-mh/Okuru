@@ -51,14 +51,12 @@ func publishPreparedFile(c *echo.Context, s *utils.UploadSession, bearer string,
 		}
 		format = utils.ArchiveFormatAgeHybrid
 	} else {
-		ctx, release, err = utils.ReserveArchiveKDF(ctx)
-		if err != nil {
-			return echo.ErrServiceUnavailable
+		var reserveErr *echo.HTTPError
+		ctx, release, reserveErr = reserveAdmittedArchiveKDF(c, "", false)
+		if reserveErr != nil {
+			return reserveErr
 		}
 		defer release()
-		if err = admitArchiveKDF(c, "", false); err != nil {
-			return err
-		}
 	}
 	path := filepath.Join(stage.Path, "archive.tmp")
 	if err = writeUploadArchive(ctx, path, secret, sources, format, release); err != nil {
