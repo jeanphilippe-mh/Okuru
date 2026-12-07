@@ -42,6 +42,31 @@ func prepareQuotaTest(t *testing.T) (string, string) {
 	return root, temp
 }
 
+func TestFinalArchiveQuotaCountsExistingParts(t *testing.T) {
+	root, _ := prepareQuotaTest(t)
+	const partBytes = 2 << 20
+	part, err := os.Create(filepath.Join(root, "stored-part.age"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = errors.Join(part.Truncate(partBytes), part.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("OKURU_STORAGE_QUOTA_BYTES", fmt.Sprint(6<<20))
+	reservation, err := ReserveFinalArchiveStorage(root, partBytes, 1)
+	if err != nil {
+		t.Fatalf("the existing part should not require another staging allowance: %v", err)
+	}
+	reservation.Release()
+
+	t.Setenv("OKURU_STORAGE_QUOTA_BYTES", fmt.Sprint(4<<20))
+	if reservation, err := ReserveFinalArchiveStorage(root, partBytes, 1); !errors.Is(err, ErrStorageCapacity) {
+		reservation.Release()
+		t.Fatalf("expected the existing part and archive overhead to consume the budget: %v", err)
+	}
+}
+
 func TestStorageQuotaCountsExistingFilesAndReleases(t *testing.T) {
 	root, temp := prepareQuotaTest(t)
 	if err := os.WriteFile(filepath.Join(root, "existing.zip"), make([]byte, 16), 0600); err != nil {
