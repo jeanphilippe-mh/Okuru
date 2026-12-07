@@ -102,6 +102,20 @@ func newServerTLSConfig() *tls.Config {
 	}
 }
 
+func configureServerHTTP2(server *http.Server, timeouts httpTimeouts) error {
+	protocols := new(http.Protocols)
+	protocols.SetHTTP2(true)
+	server.Protocols = protocols
+
+	return http2.ConfigureServer(server, &http2.Server{
+		MaxConcurrentStreams: 32,
+		IdleTimeout:          timeouts.idle,
+		ReadIdleTimeout:      time.Minute,
+		PingTimeout:          15 * time.Second,
+		WriteByteTimeout:     timeouts.transferIdle,
+	})
+}
+
 func main() {
 	if len(os.Args) >= 2 && os.Args[1] == "--internal-log-supervisor" {
 		executable, err := os.Executable()
@@ -163,7 +177,7 @@ func run(supervisedWorker bool) error {
 	}
 	router.ConfigureErrorHandler(e, filepath.Join(filepath.Dir(ex), "views"))
 
-	// Start and force TLS 1.3 server with HTTP/2 and ALPN.
+	// Serve HTTP/2 exclusively over TLS 1.3.
 	certFile := "cert.pem"
 	keyFile := "key.pem"
 	tlsConfig := newServerTLSConfig()
@@ -215,13 +229,7 @@ func run(supervisedWorker bool) error {
 		serving.Unlock()
 	}()
 
-	if err := http2.ConfigureServer(s, &http2.Server{
-		MaxConcurrentStreams: 32,
-		IdleTimeout:          timeouts.idle,
-		ReadIdleTimeout:      time.Minute,
-		PingTimeout:          15 * time.Second,
-		WriteByteTimeout:     timeouts.transferIdle,
-	}); err != nil {
+	if err := configureServerHTTP2(s, timeouts); err != nil {
 		return err
 	}
 

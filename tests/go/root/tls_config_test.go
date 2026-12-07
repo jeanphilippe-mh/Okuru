@@ -1,20 +1,25 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"math/big"
 	"net"
+	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/net/http2"
 )
 
-// Exercise the actual server configuration without relying on a network port.
-// The classical case also verifies compatibility with clients lacking ML-KEM.
-func TestServerTLSHybridAndClassicalNegotiation(t *testing.T) {
+func newTestServerCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -36,6 +41,13 @@ func TestServerTLSHybridAndClassicalNegotiation(t *testing.T) {
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(cert)
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, roots
+}
+
+// Exercise the actual server configuration without relying on a network port.
+// The classical case also verifies compatibility with clients lacking ML-KEM.
+func TestServerTLSHybridAndClassicalNegotiation(t *testing.T) {
+	cert, roots := newTestServerCertificate(t)
 
 	for _, group := range []tls.CurveID{tls.X25519MLKEM768, tls.X25519} {
 		t.Run(group.String(), func(t *testing.T) {
@@ -46,7 +58,7 @@ func TestServerTLSHybridAndClassicalNegotiation(t *testing.T) {
 			_ = serverConn.SetDeadline(deadline)
 			_ = clientConn.SetDeadline(deadline)
 			config := newServerTLSConfig()
-			config.Certificates = []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}
+			config.Certificates = []tls.Certificate{cert}
 			server := tls.Server(serverConn, config)
 			client := tls.Client(clientConn, &tls.Config{
 				MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
@@ -76,7 +88,7 @@ func TestServerTLSHybridAndClassicalNegotiation(t *testing.T) {
 		_ = serverConn.SetDeadline(deadline)
 		_ = clientConn.SetDeadline(deadline)
 		config := newServerTLSConfig()
-		config.Certificates = []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}
+		config.Certificates = []tls.Certificate{cert}
 		server := tls.Server(serverConn, config)
 		client := tls.Client(clientConn, &tls.Config{
 			MinVersion: tls.VersionTLS12, MaxVersion: tls.VersionTLS12,
@@ -91,4 +103,89 @@ func TestServerTLSHybridAndClassicalNegotiation(t *testing.T) {
 			t.Fatal("server unexpectedly accepted TLS 1.2")
 		}
 	})
+}
+
+func TestServerAcceptsOnlyHTTP2OverTLS(t *testing.T) {
+	cert, roots := newTestServerCertificate(t)
+	var handled atomic.Int32
+	server := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			handled.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		}),
+		TLSConfig: newServerTLSConfig(),
+	}
+	server.TLSConfig.Certificates = []tls.Certificate{cert}
+	if err := configureServerHTTP2(server, httpTimeouts{idle: time.Second, transferIdle: time.Second}); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	serverResult := make(chan error, 1)
+	go func() { serverResult <- server.ServeTLS(listener, "", "") }()
+	t.Cleanup(func() {
+		_ = server.Close()
+		if err := <-serverResult; !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("Server exit: %v", err)
+		}
+	})
+
+	clientConfig := &tls.Config{RootCAs: roots, ServerName: "localhost", MinVersion: tls.VersionTLS13}
+	url := "https://" + address + "/"
+	t.Run("accept negotiated h2", func(t *testing.T) {
+		transport := &http2.Transport{TLSClientConfig: clientConfig.Clone()}
+		defer transport.CloseIdleConnections()
+		client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+		response, err := client.Get(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		if response.ProtoMajor != 2 || response.StatusCode != http.StatusNoContent {
+			t.Fatalf("Expected HTTP/2 204, got %s %s", response.Proto, response.Status)
+		}
+	})
+
+	for _, offer := range []struct {
+		name     string
+		protocol []string
+	}{
+		{name: "reject offered HTTP/1.1", protocol: []string{"http/1.1"}},
+		{name: "reject HTTP/1.1 without ALPN"},
+	} {
+		t.Run(offer.name, func(t *testing.T) {
+			// Go TLS may complete the handshake without a negotiated protocol.
+			// An ordinary HTTP/1.1 request must still fail before the handler.
+			var connected, negotiated atomic.Bool
+			config := clientConfig.Clone()
+			config.NextProtos = offer.protocol
+			dialer := &tls.Dialer{Config: config}
+			transport := &http.Transport{
+				DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+					conn, err := dialer.DialContext(ctx, network, addr)
+					if err == nil {
+						negotiated.Store(conn.(*tls.Conn).ConnectionState().NegotiatedProtocol != "")
+						connected.Store(true)
+					}
+					return conn, err
+				},
+			}
+			defer transport.CloseIdleConnections()
+			client := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+			response, err := client.Get(url)
+			if response != nil {
+				response.Body.Close()
+				t.Errorf("Received an HTTP/1.1 response: %s", response.Status)
+			}
+			if err == nil || negotiated.Load() || (len(offer.protocol) == 0 && !connected.Load()) {
+				t.Fatalf("Expected HTTP/1.1 to be refused, got %v", err)
+			}
+		})
+	}
+	if count := handled.Load(); count != 1 {
+		t.Fatalf("Expected only the HTTP/2 request to reach the handler, got %d requests", count)
+	}
 }
