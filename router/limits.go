@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"mime"
+	"mime/multipart"
 	"net/http"
 	"time"
 
@@ -34,11 +35,16 @@ var uploadSlots = make(chan struct{}, maxConcurrentUploads)
 var smallBodyReads = utils.NewRequestCapacity(maxConcurrentSmallReads, maxSmallReadsPerClient, 0)
 
 func multipartFileUpload(r *http.Request) bool {
+	_, upload := multipartFileBoundary(r)
+	return upload
+}
+
+func multipartFileBoundary(r *http.Request) (string, bool) {
 	if r.Method != http.MethodPost || (r.URL.Path != "/file" && r.URL.Path != "/file/" && r.URL.Path != directFilePath && r.URL.Path != preparedFilePath) {
-		return false
+		return "", false
 	}
-	mediaType, _, err := mime.ParseMediaType(r.Header.Get(echo.HeaderContentType))
-	return err == nil && mediaType == echo.MIMEMultipartForm
+	mediaType, params, err := mime.ParseMediaType(r.Header.Get(echo.HeaderContentType))
+	return params["boundary"], err == nil && mediaType == echo.MIMEMultipartForm
 }
 
 // requestLimits executes before CSRF parsing. File uploads keep their existing
@@ -62,7 +68,17 @@ func requestLimitsWithUploadLease(idleTimeout, readTimeout, writeTimeout time.Du
 
 			r := c.Request()
 			block := r.Method == http.MethodPatch && c.Path() == tusResource
-			upload := multipartFileUpload(r) || block
+			boundary, multipartUpload := multipartFileBoundary(r)
+			if multipartUpload {
+				if r.ContentLength == 0 || r.Body == nil || r.Body == http.NoBody {
+					return echo.NewHTTPError(http.StatusBadRequest, "Empty multipart body")
+				}
+				var writer multipart.Writer
+				if err := writer.SetBoundary(boundary); err != nil {
+					return echo.NewHTTPError(http.StatusBadRequest, "Invalid multipart boundary")
+				}
+			}
+			upload := multipartUpload || block
 			started := time.Now()
 			if upload {
 				bodyBytes := r.ContentLength
