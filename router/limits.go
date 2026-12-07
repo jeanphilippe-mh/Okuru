@@ -16,16 +16,18 @@ import (
 )
 
 const (
-	defaultIOIdleTimeout    = 2 * time.Minute
-	maxSmallRequestBytes    = 64 << 10
-	maxConcurrentRequests   = 64
-	maxConcurrentUploads    = 4
-	maxConcurrentSmallReads = 16
-	maxSmallReadsPerClient  = 4
-	maxSmallBodyTime        = 30 * time.Second
-	maxUploadBodyBytes      = int64(1024 * 1000 * 1000) // Echo BodyLimit("1024M") uses decimal MB.
-	uploadRateGrace         = 30 * time.Second
-	minUploadBytesPerSec    = int64(32 << 10)
+	defaultIOIdleTimeout            = 2 * time.Minute
+	maxSmallRequestBytes            = 64 << 10
+	maxConcurrentRequests           = 64
+	maxConcurrentUploads            = 4
+	maxConcurrentSmallReads         = 16
+	maxSmallReadsPerClient          = 4
+	maxSmallBodyTime                = 30 * time.Second
+	maxUploadBodyBytes              = int64(1024 * 1000 * 1000) // Echo BodyLimit("1024M") uses decimal MB.
+	uploadRateGrace                 = 30 * time.Second
+	minUploadBytesPerSec            = int64(32 << 10)
+	multipartStorageStartsPerClient = 8
+	multipartStorageStartsGlobal    = 24
 )
 
 // Shared across router instances, so constructing another router does not
@@ -33,6 +35,8 @@ const (
 var requestSlots = make(chan struct{}, maxConcurrentRequests)
 var uploadSlots = make(chan struct{}, maxConcurrentUploads)
 var smallBodyReads = utils.NewRequestCapacity(maxConcurrentSmallReads, maxSmallReadsPerClient, 0)
+
+type multipartStorageError struct{ *echo.HTTPError }
 
 func multipartFileUpload(r *http.Request) bool {
 	_, upload := multipartFileBoundary(r)
@@ -47,16 +51,19 @@ func multipartFileBoundary(r *http.Request) (string, bool) {
 	return params["boundary"], err == nil && mediaType == echo.MIMEMultipartForm
 }
 
+func admitMultipartStorage(r *http.Request) (bool, error) {
+	return utils.AllowClientAction(r, "multipart_storage", multipartStorageStartsPerClient, multipartStorageStartsGlobal, time.Minute)
+}
+
 // requestLimits executes before CSRF parsing. File uploads keep their existing
 // streaming body limit; all other unsafe requests are buffered only up to a
 // small, finite size so chunked input cannot bypass the limit.
 func requestLimits(idleTimeout, readTimeout, writeTimeout time.Duration) echo.MiddlewareFunc {
-	return requestLimitsWithUploadLease(idleTimeout, readTimeout, writeTimeout, acquireUploadLease)
+	return requestLimitsWithUploadLease(idleTimeout, readTimeout, writeTimeout, acquireUploadLease, admitMultipartStorage)
 }
 
-// The injected lease function lets protocol/deadline tests run without Redis;
-// production always uses acquireUploadLease.
-func requestLimitsWithUploadLease(idleTimeout, readTimeout, writeTimeout time.Duration, acquire func(*http.Request, time.Duration) (func(), error)) echo.MiddlewareFunc {
+// Inject admission functions in protocol/deadline tests that do not use Redis.
+func requestLimitsWithUploadLease(idleTimeout, readTimeout, writeTimeout time.Duration, acquire func(*http.Request, time.Duration) (func(), error), admitStorage func(*http.Request) (bool, error)) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c *echo.Context) error {
 			select {
@@ -107,23 +114,38 @@ func requestLimitsWithUploadLease(idleTimeout, readTimeout, writeTimeout time.Du
 				default:
 					return echo.NewHTTPError(http.StatusServiceUnavailable, "Upload capacity is busy")
 				}
-				if !block {
+				if multipartUpload {
 					if bodyBytes < 0 {
 						bodyBytes = maxUploadBodyBytes
 						if r.URL.Path == directFilePath {
 							bodyBytes = directRequestLimit
 						}
 					}
-					// Remove only abandoned, lock-protected staging directories;
-					// active transfers in this or another process retain their locks.
-					if err := utils.CleanupStaleStagingDirs(utils.FILEFOLDER); err != nil {
-						return echo.NewHTTPError(http.StatusInsufficientStorage, "Upload storage is unavailable")
-					}
-					// Reserve for more entries than the controller currently accepts.
-					reservation, err := utils.ReserveEncryptedUploadStorage(utils.FILEFOLDER, bodyBytes, 1000)
-					if err != nil {
-						return echo.NewHTTPError(http.StatusInsufficientStorage, "Upload storage is unavailable")
-					}
+					var reservation *utils.StorageReservation
+					r = utils.WithMultipartStagingAdmission(r, func() error {
+						if admitStorage == nil {
+							return multipartStorageError{echo.NewHTTPError(http.StatusServiceUnavailable, "Upload admission is unavailable")}
+						}
+						allowed, err := admitStorage(r)
+						if err != nil {
+							return multipartStorageError{echo.NewHTTPError(http.StatusServiceUnavailable, "Upload admission is unavailable")}
+						}
+						if !allowed {
+							c.Response().Header().Set(echo.HeaderRetryAfter, "60")
+							return multipartStorageError{echo.NewHTTPError(http.StatusTooManyRequests, "Upload storage admission limit reached")}
+						}
+						// Only abandoned staging directories with an acquirable
+						// ownership lock are eligible for cleanup.
+						if err := utils.CleanupStaleStagingDirs(utils.FILEFOLDER); err != nil {
+							return multipartStorageError{echo.NewHTTPError(http.StatusInsufficientStorage, "Upload storage is unavailable")}
+						}
+						reservation, err = utils.ReserveEncryptedUploadStorage(utils.FILEFOLDER, bodyBytes, 1000)
+						if err != nil {
+							return multipartStorageError{echo.NewHTTPError(http.StatusInsufficientStorage, "Upload storage is unavailable")}
+						}
+						return nil
+					})
+					c.SetRequest(r)
 					defer func() {
 						// CSRF can parse a multipart body before its handler runs.
 						if r.MultipartForm != nil {
@@ -131,7 +153,9 @@ func requestLimitsWithUploadLease(idleTimeout, readTimeout, writeTimeout time.Du
 								log.Error("Failed to remove multipart temporary files")
 							}
 						}
-						reservation.Release()
+						if reservation != nil {
+							reservation.Release()
+						}
 					}()
 				}
 			}

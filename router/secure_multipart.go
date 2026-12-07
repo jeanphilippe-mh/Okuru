@@ -47,6 +47,10 @@ func secureMultipart(next echo.HandlerFunc) echo.HandlerFunc {
 			}
 		}
 		if err != nil {
+			var admissionError multipartStorageError
+			if errors.As(err, &admissionError) {
+				return admissionError.HTTPError
+			}
 			// Echo v5 BodyLimit returns a status sentinel rather than an
 			// *echo.HTTPError. Parsing may wrap it with errors.Join.
 			var tooLarge *http.MaxBytesError
