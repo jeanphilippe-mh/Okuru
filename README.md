@@ -40,6 +40,7 @@ _To test :_
 * Copy `.env.dist` to `.env` and review the settings for your installation. When enabling short links or configuring absolute API links, set `OKURU_SHORTLINK_PUBLIC_ORIGIN` to the HTTPS origin that serves your Okuru instance.
 * Source it (``set -a && source .env && set +a`` for example on linux).
 * **go build** and run ./Okuru .
+* The Okuru HTTPS listener requires HTTP/2 over TLS 1.3. Behind Apache, use an `h2://` upstream. The public virtual host can still serve HTTP/1.1. See [Apache deployment](docs/apache-deployment.md#proxy-to-the-http2-only-backend).
 
 ## Configuration
 
