@@ -506,20 +506,14 @@ func DownloadSessionFile(c *echo.Context) error {
 	defer guard.Close()
 	var releaseKDF func()
 	if preview.ArchiveFormat == ArchiveFormatAgeUserPassword {
-		reserved, release, reserveErr := ReserveArchiveKDF(c.Request().Context())
+		shareID, _, _ := ParseToken(token) // archiveNameFromToken already validated it.
+		reserved, release, reserveErr := reserveAdmittedArchiveKDF(c, shareID, true)
 		if reserveErr != nil {
-			if errors.Is(reserveErr, ErrArchiveKDFBusy) {
-				c.Response().Header().Set("Retry-After", "1")
-			}
-			return echo.NewHTTPError(http.StatusServiceUnavailable, "Archive password processing is busy")
+			return reserveErr
 		}
 		releaseKDF = release
 		defer releaseKDF()
 		c.SetRequest(c.Request().WithContext(reserved))
-		shareID, _, _ := ParseToken(token) // archiveNameFromToken already validated it.
-		if err := admitArchiveKDF(c, shareID, true); err != nil {
-			return err
-		}
 	}
 	f := &File{FileKey: token}
 	var secret string
