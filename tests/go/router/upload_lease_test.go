@@ -18,6 +18,7 @@ import (
 
 	"github.com/gomodule/redigo/redis"
 	"github.com/jeanphilippe-mh/Okuru/utils"
+	"github.com/labstack/echo/v5"
 )
 
 func configureLeaseTestRedis(t *testing.T) string {
@@ -135,6 +136,59 @@ func TestUploadLeaseConcurrentAdmission(t *testing.T) {
 	}
 	if successes.Load() != 1 {
 		t.Fatalf("got %d concurrent reservations, want 1", successes.Load())
+	}
+}
+
+func TestMultipartStorageBudgetAcrossClients(t *testing.T) {
+	configureLeaseTestRedis(t)
+	countAdmissions := func(attempts int, address func(int) string) int {
+		var accepted atomic.Int32
+		var workers sync.WaitGroup
+		for i := 0; i < attempts; i++ {
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				allowed, err := admitMultipartStorage(leaseRequest(address(i)))
+				if err != nil {
+					t.Errorf("Storage admission lookup failed: %v", err)
+					return
+				}
+				if allowed {
+					accepted.Add(1)
+				}
+			}()
+		}
+		workers.Wait()
+		return int(accepted.Load())
+	}
+	if got := countAdmissions(2*multipartStorageStartsPerClient, func(int) string { return "192.0.2.1:1200" }); got != multipartStorageStartsPerClient {
+		t.Fatalf("Client budget admitted %d requests, want %d", got, multipartStorageStartsPerClient)
+	}
+	remaining := multipartStorageStartsGlobal - multipartStorageStartsPerClient
+	if got := countAdmissions(remaining+4, func(i int) string { return fmt.Sprintf("192.0.2.%d:1200", i+2) }); got != remaining {
+		t.Fatalf("Shared budget admitted %d further requests, want %d", got, remaining)
+	}
+
+	oldFolder := utils.FILEFOLDER
+	utils.FILEFOLDER = t.TempDir()
+	t.Cleanup(func() { utils.FILEFOLDER = oldFolder })
+	e := echo.New()
+	e.Use(requestLimits(time.Minute, time.Hour, time.Hour), secureMultipart)
+	e.POST("/file", func(*echo.Context) error {
+		t.Fatal("Request passed the exhausted storage budget")
+		return nil
+	})
+	body, contentType := makeMultipartBody(t, "test-token", 1)
+	req := httptest.NewRequest(http.MethodPost, "/file", body)
+	req.RemoteAddr = "192.0.2.200:1200"
+	req.Header.Set(echo.HeaderContentType, contentType)
+	rec := httptest.NewRecorder()
+	e.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("Status = %d, want %d", rec.Code, http.StatusTooManyRequests)
+	}
+	if entries, err := os.ReadDir(utils.FILEFOLDER); err != nil || len(entries) != 0 {
+		t.Fatalf("Budget refusal left filesystem state: %v, %v", entries, err)
 	}
 }
 
