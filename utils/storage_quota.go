@@ -175,7 +175,7 @@ func ReserveUploadStorage(storageDir, tempDir string, maxBodyBytes int64, maxFil
 	if tempDir == "" {
 		return nil, ErrStorageCapacity
 	}
-	return reserveUploadStorage(storageDir, tempDir, maxBodyBytes, maxFiles)
+	return reserveUploadStorage(storageDir, tempDir, maxBodyBytes, maxBodyBytes, maxFiles)
 }
 
 // ReserveEncryptedUploadStorage is only for the streaming multipart path
@@ -184,11 +184,17 @@ func ReserveUploadStorage(storageDir, tempDir string, maxBodyBytes int64, maxFil
 // the system temporary directory. Two copies and archive overhead remain
 // reserved on the storage filesystem.
 func ReserveEncryptedUploadStorage(storageDir string, maxBodyBytes int64, maxFiles int) (*StorageReservation, error) {
-	return reserveUploadStorage(storageDir, "", maxBodyBytes, maxFiles)
+	return reserveUploadStorage(storageDir, "", maxBodyBytes, maxBodyBytes, maxFiles)
 }
 
-func reserveUploadStorage(storageDir, tempDir string, maxBodyBytes int64, maxFiles int) (*StorageReservation, error) {
-	if maxBodyBytes < 0 || maxFiles <= 0 || maxFiles > 1000 {
+// ReserveFinalArchiveStorage budgets only the new archive. Resumable parts
+// already exist on disk and are included in the live storage usage.
+func ReserveFinalArchiveStorage(storageDir string, fileBytes int64, files int) (*StorageReservation, error) {
+	return reserveUploadStorage(storageDir, "", fileBytes, 0, files)
+}
+
+func reserveUploadStorage(storageDir, tempDir string, maxBodyBytes, stagingBytes int64, maxFiles int) (*StorageReservation, error) {
+	if maxBodyBytes < 0 || stagingBytes < 0 || maxFiles <= 0 || maxFiles > 1000 {
 		return nil, ErrStorageQuotaConfiguration
 	}
 	limits, err := readStorageLimits()
@@ -226,9 +232,8 @@ func reserveUploadStorage(storageDir, tempDir string, maxBodyBytes int64, maxFil
 			return nil, err
 		}
 	}
-	// Two storage copies plus one percent compression allowance, a generous
-	// per-entry ZIP envelope, and a fixed final-directory allowance.
-	storageBytes, err := quotaAdd(maxBodyBytes, maxBodyBytes, maxBodyBytes/100, int64(maxFiles)*1024, 1<<20)
+	// Budget the new write and any simultaneous staging copy, plus overhead.
+	storageBytes, err := quotaAdd(maxBodyBytes, stagingBytes, maxBodyBytes/100, int64(maxFiles)*1024, 1<<20)
 	if err != nil {
 		return nil, err
 	}
