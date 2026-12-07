@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -30,7 +31,7 @@ import (
 )
 
 // Exercise the public TLS endpoint with Apache's production error template and a
-// real Redis-backed router. Apache reaches Go over HTTP/1.1 on loopback. The
+// real Redis-backed router. Apache reaches Go over verified TLS and HTTP/2. The
 // origin deliberately interrupts the first ZIP write of each session.
 func TestZIPContinuationThroughApache(t *testing.T) {
 	apache := os.Getenv("OKURU_TEST_APACHE_BIN")
@@ -42,16 +43,31 @@ func TestZIPContinuationThroughApache(t *testing.T) {
 		t.Fatal("the Apache contract requires OKURU_TEST_APACHE_MODULE_DIR and OKURU_TEST_REDIS_ADDR")
 	}
 	e := resourceTest(t)
+	certificate, roots := newDownloadContractCertificate(t)
 	var interruptNext atomic.Bool
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 || r.TLS == nil || r.TLS.Version != tls.VersionTLS13 {
+			t.Error("Apache did not forward to the origin using HTTP/2 over TLS 1.3")
+			w.WriteHeader(http.StatusHTTPVersionNotSupported)
+			return
+		}
 		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/download/") &&
 			r.Header.Get("Range") == "" && interruptNext.CompareAndSwap(true, false) {
 			w = interruptedZIP{w}
 		}
 		e.ServeHTTP(w, r)
 	}))
+	origin.EnableHTTP2 = true
+	origin.Config.Protocols = new(http.Protocols)
+	origin.Config.Protocols.SetHTTP2(true)
+	origin.TLS = &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		MaxVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{certificate},
+	}
+	origin.StartTLS()
 	t.Cleanup(origin.Close)
-	baseURL, roots := startDownloadContractApache(t, apache, modules, origin.URL)
+	baseURL := startDownloadContractApache(t, apache, modules, "h2://"+origin.Listener.Addr().String(), certificate)
 
 	transport := &http.Transport{
 		TLSClientConfig:   &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
@@ -231,7 +247,35 @@ func requireApacheZIPHeaders(t *testing.T, resp *http.Response, etag, contentRan
 	}
 }
 
-func startDownloadContractApache(t *testing.T, apache, modules, origin string) (string, *x509.CertPool) {
+func newDownloadContractCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
+	t.Helper()
+	tlsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	certificate := &x509.Certificate{
+		SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
+		Subject:               pkix.Name{CommonName: "127.0.0.1"}, // Apache also matches the common name for an IP backend.
+		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1)},
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, certificate, certificate, &tlsKey.PublicKey, tlsKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(certPEM) {
+		t.Fatal("cannot trust Apache's test certificate")
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: tlsKey}, roots
+}
+
+func startDownloadContractApache(t *testing.T, apache, modules, origin string, certificate tls.Certificate) string {
 	t.Helper()
 	dir := t.TempDir()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -248,27 +292,8 @@ func startDownloadContractApache(t *testing.T, apache, modules, origin string) (
 		}
 		return path
 	}
-	tlsKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	certificate := &x509.Certificate{
-		SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Hour),
-		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, KeyUsage: x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, certificate, certificate, &tlsKey.PublicKey, tlsKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(certPEM) {
-		t.Fatal("cannot trust Apache's test certificate")
-	}
-	cert := writeFixture("cert.pem", certPEM)
-	privateKey, err := x509.MarshalPKCS8PrivateKey(tlsKey)
+	cert := writeFixture("cert.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Certificate[0]}))
+	privateKey, err := x509.MarshalPKCS8PrivateKey(certificate.PrivateKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +308,7 @@ func startDownloadContractApache(t *testing.T, apache, modules, origin string) (
 		"Listen " + addr, "ServerName 127.0.0.1", fmt.Sprintf("Define APACHE_LOG_DIR %q", dir),
 		fmt.Sprintf("ErrorLog %q", filepath.Join(dir, "apache-error.log")), fmt.Sprintf("DocumentRoot %q", dir),
 	}
-	for _, name := range []string{"mpm_event", "unixd", "authz_core", "log_config", "mime", "alias", "proxy", "proxy_http", "ssl", "http2"} {
+	for _, name := range []string{"mpm_event", "unixd", "authz_core", "log_config", "mime", "alias", "proxy", "proxy_http", "ssl", "http2", "proxy_http2"} {
 		// Debian compiles unixd and log_config in. macOS supplies them as modules.
 		config = append(config, fmt.Sprintf("<IfModule !%s_module>\nLoadModule %s_module %q\n</IfModule>",
 			name, name, filepath.Join(modules, "mod_"+name+".so")))
@@ -292,8 +317,10 @@ func startDownloadContractApache(t *testing.T, apache, modules, origin string) (
 		fmt.Sprintf(`User "#%d"`, os.Getuid()), fmt.Sprintf(`Group "#%d"`, os.Getgid()), fmt.Sprintf("TypesConfig %q", mimeTypes),
 		"<VirtualHost "+addr+">", "Protocols h2 http/1.1", "SSLEngine on", "SSLProtocol -all +TLSv1.2",
 		fmt.Sprintf("SSLCertificateFile %q", cert), fmt.Sprintf("SSLCertificateKeyFile %q", key),
+		"SSLProxyEngine on", "SSLProxyProtocol -all +TLSv1.3", "SSLProxyVerify require", "SSLProxyCheckPeerName on",
+		fmt.Sprintf("SSLProxyCACertificateFile %q", cert),
 		strings.ReplaceAll(string(template), "/var/www/errors", dir),
-		"ProxyPass / "+origin+"/", "ProxyPassReverse / "+origin+"/", "</VirtualHost>",
+		"ProxyPass / "+origin+"/", "ProxyPassReverse / https://"+strings.TrimPrefix(origin, "h2://")+"/", "</VirtualHost>",
 	)
 	configPath := writeFixture("httpd.conf", []byte(strings.Join(config, "\n")+"\n"))
 	if output, err := exec.CommandContext(t.Context(), apache, "-t", "-f", configPath).CombinedOutput(); err != nil {
@@ -318,12 +345,12 @@ func startDownloadContractApache(t *testing.T, apache, modules, origin string) (
 		conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
 		if err == nil {
 			_ = conn.Close()
-			return "https://" + addr, roots
+			return "https://" + addr
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
 	output, _ := os.ReadFile(console.Name())
 	errorLog, _ := os.ReadFile(filepath.Join(dir, "error.share.jeanphilippe.io.log"))
 	t.Fatalf("Apache did not listen on its loopback address\n%s\n%s", output, errorLog)
-	return "", nil
+	return ""
 }
