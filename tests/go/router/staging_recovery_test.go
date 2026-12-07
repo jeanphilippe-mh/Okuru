@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -41,10 +40,11 @@ func TestUploadAdmissionReclaimsAbandonedStaging(t *testing.T) {
 	t.Cleanup(func() { utils.FILEFOLDER = oldFolder })
 	t.Setenv("OKURU_STORAGE_QUOTA_BYTES", "3145728")
 	e := echo.New()
-	e.Use(testRequestLimits(time.Minute, time.Hour, time.Hour))
+	e.Use(testRequestLimits(time.Minute, time.Hour, time.Hour), secureMultipart)
 	e.POST("/file", func(c *echo.Context) error { return c.NoContent(http.StatusOK) })
-	req := httptest.NewRequest(http.MethodPost, "/file", strings.NewReader("body"))
-	req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=test")
+	body, contentType := makeMultipartBody(t, "test-token", 1)
+	req := httptest.NewRequest(http.MethodPost, "/file", body)
+	req.Header.Set(echo.HeaderContentType, contentType)
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

@@ -195,8 +195,25 @@ func TestUploadEndToEndEncryptedMultipartAndCSRF(t *testing.T) {
 		t.Fatalf("upload without CSRF was not rejected: %d", badRec.Code)
 	}
 	keys, err := redis.Strings(conn.Do("KEYS", prefix+"*"))
-	if err != nil || len(keys) != 0 {
-		t.Fatalf("rejected upload created Redis metadata: count=%d err=%v", len(keys), err)
+	if err != nil || len(keys) != 2 {
+		t.Fatalf("Expected only the two temporary storage-admission counters: count=%d err=%v", len(keys), err)
+	}
+	for _, key := range keys {
+		if !strings.HasPrefix(key, prefix+"admission_multipart_storage_") {
+			t.Fatal("Rejected upload created unexpected Redis metadata")
+		}
+		if ttl, err := redis.Int(conn.Do("PTTL", key)); err != nil || ttl <= 0 || ttl > 60_000 {
+			t.Fatalf("Storage-admission counter has invalid TTL: %d, %v", ttl, err)
+		}
+	}
+	entries, err := os.ReadDir(utils.FILEFOLDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".zip") || strings.HasPrefix(entry.Name(), ".okuru-multipart-") {
+			t.Fatal("Rejected upload retained an archive or staging directory")
+		}
 	}
 
 	body, split, contentType := uploadE2EMultipart(t, password, csrf, true, payload)
