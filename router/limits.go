@@ -33,14 +33,6 @@ var requestSlots = make(chan struct{}, maxConcurrentRequests)
 var uploadSlots = make(chan struct{}, maxConcurrentUploads)
 var smallBodyReads = utils.NewRequestCapacity(maxConcurrentSmallReads, maxSmallReadsPerClient, 0)
 
-// On HTTP/1, avoid net/http draining a slow unfinished request body before it
-// can send an error response. HTTP/2 manages cancellation per stream instead.
-func closeUnreadHTTP1(c *echo.Context) {
-	if r := c.Request(); r.ProtoMajor == 1 && r.Body != nil && r.Body != http.NoBody {
-		c.Response().Header().Set(echo.HeaderConnection, "close")
-	}
-}
-
 func multipartFileUpload(r *http.Request) bool {
 	if r.Method != http.MethodPost || (r.URL.Path != "/file" && r.URL.Path != "/file/" && r.URL.Path != directFilePath && r.URL.Path != preparedFilePath) {
 		return false
@@ -65,7 +57,6 @@ func requestLimitsWithUploadLease(idleTimeout, readTimeout, writeTimeout time.Du
 			case requestSlots <- struct{}{}:
 				defer func() { <-requestSlots }()
 			default:
-				closeUnreadHTTP1(c)
 				return echo.NewHTTPError(http.StatusServiceUnavailable, "Server is busy")
 			}
 
@@ -76,7 +67,6 @@ func requestLimitsWithUploadLease(idleTimeout, readTimeout, writeTimeout time.Du
 			if upload {
 				bodyBytes := r.ContentLength
 				if bodyBytes > maxUploadBodyBytes {
-					closeUnreadHTTP1(c)
 					return echo.NewHTTPError(http.StatusRequestEntityTooLarge, "Request body too large").Wrap(utils.ErrSecureMultipartFileSize)
 				}
 				leaseTTL := readTimeout
@@ -84,12 +74,10 @@ func requestLimitsWithUploadLease(idleTimeout, readTimeout, writeTimeout time.Du
 					leaseTTL = writeTimeout
 				}
 				if leaseTTL <= 0 || leaseTTL > time.Duration(math.MaxInt64)-10*time.Minute || acquire == nil {
-					closeUnreadHTTP1(c)
 					return echo.NewHTTPError(http.StatusServiceUnavailable, "Upload admission is unavailable")
 				}
 				release, err := acquire(r, leaseTTL+10*time.Minute)
 				if err != nil || release == nil {
-					closeUnreadHTTP1(c)
 					if errors.Is(err, ErrUploadLeaseBusy) {
 						c.Response().Header().Set(echo.HeaderRetryAfter, "60")
 						return echo.NewHTTPError(http.StatusTooManyRequests, "Another upload is in progress")
@@ -101,7 +89,6 @@ func requestLimitsWithUploadLease(idleTimeout, readTimeout, writeTimeout time.Du
 				case uploadSlots <- struct{}{}:
 					defer func() { <-uploadSlots }()
 				default:
-					closeUnreadHTTP1(c)
 					return echo.NewHTTPError(http.StatusServiceUnavailable, "Upload capacity is busy")
 				}
 				if !block {
@@ -114,13 +101,11 @@ func requestLimitsWithUploadLease(idleTimeout, readTimeout, writeTimeout time.Du
 					// Remove only abandoned, lock-protected staging directories;
 					// active transfers in this or another process retain their locks.
 					if err := utils.CleanupStaleStagingDirs(utils.FILEFOLDER); err != nil {
-						closeUnreadHTTP1(c)
 						return echo.NewHTTPError(http.StatusInsufficientStorage, "Upload storage is unavailable")
 					}
 					// Reserve for more entries than the controller currently accepts.
 					reservation, err := utils.ReserveEncryptedUploadStorage(utils.FILEFOLDER, bodyBytes, 1000)
 					if err != nil {
-						closeUnreadHTTP1(c)
 						return echo.NewHTTPError(http.StatusInsufficientStorage, "Upload storage is unavailable")
 					}
 					defer func() {
@@ -165,7 +150,6 @@ func requestLimitsWithUploadLease(idleTimeout, readTimeout, writeTimeout time.Du
 
 			if !upload && r.Body != nil && r.Body != http.NoBody && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
 				if err := bufferSmallRequestBody(c); err != nil {
-					closeUnreadHTTP1(c)
 					return err
 				}
 			}
