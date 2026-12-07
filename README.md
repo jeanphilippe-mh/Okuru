@@ -66,6 +66,8 @@ You can configure the following via environment variables.
 
 **OKURU_REDIS_SECRET_MAX_KEYS** limits the total number of keys in the selected Redis database when creating secrets or admitting prepared uploads. The default is `2048` and includes keys belonging to other applications.
 
+**OKURU_FILE_CREATION_BURST** and **OKURU_FILE_CREATION_REFILL_SECONDS** set the shared file-creation burst and the seconds per replenished place. Their defaults are `10` and `864`. **OKURU_SECRET_CREATION_BURST** and **OKURU_SECRET_CREATION_REFILL_SECONDS** set the corresponding text-secret limits. Their defaults are `40` and `216`. See [creation budget rollout](docs/client-admission.md#creation-budget-rollout).
+
 **OKURU_APP_PORT**: (optional) the port on which the app will run.
 
 **OKURU_TRUSTED_PROXY_CIDRS** lists trusted reverse proxies as comma-separated CIDR ranges. Configure it only for proxies that overwrite or append the actual client address to `X-Forwarded-For`. Okuru ignores forwarding headers when the setting is empty. See [client admission](docs/client-admission.md).

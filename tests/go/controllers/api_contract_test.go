@@ -130,6 +130,7 @@ func TestWebSecretCreationCapacityReturns503(t *testing.T) {
 
 func TestWebAndAPICreationSharePerOriginBudget(t *testing.T) {
 	e := apiContractServer(t)
+	t.Setenv("OKURU_SECRET_CREATION_BURST", "60")
 	e.Renderer = securityRenderer{}
 	cookie, token := apiCredentials(t, e)
 	for i := 0; i < 49; i++ {
@@ -147,13 +148,14 @@ func TestWebAndAPICreationSharePerOriginBudget(t *testing.T) {
 		t.Fatalf("web creation did not share the allowed budget: %d %s", web.Code, web.Body)
 	}
 	limited := apiRequest(e, "POST", "/api/v2/secrets", `{"password":"contract-secret","ttl_seconds":300,"views":1}`, "application/json", cookie, token)
-	if limited.Code != http.StatusTooManyRequests {
+	if limited.Code != http.StatusTooManyRequests || limited.Header().Get("Retry-After") == "" {
 		t.Fatalf("shared origin budget did not reject request: %d %s", limited.Code, limited.Body)
 	}
 }
 
 func TestUntrustedLoopbackProxyDoesNotApplySmallSharedOriginBudget(t *testing.T) {
 	e := apiContractServer(t)
+	t.Setenv("OKURU_SECRET_CREATION_BURST", "60")
 	t.Setenv("OKURU_TRUSTED_PROXY_CIDRS", "")
 	cookie, token := apiCredentials(t, e)
 	for i := 0; i < 51; i++ {
@@ -175,8 +177,8 @@ func TestUntrustedLoopbackProxyDoesNotApplySmallSharedOriginBudget(t *testing.T)
 	}
 	defer conn.Close()
 	keys, err := redis.Strings(conn.Do("KEYS", "api_contract_admission_secret_create_*"))
-	if err != nil || len(keys) != 2 {
-		t.Fatalf("untrusted forwarding header unexpectedly split identities: %d keys, %v", len(keys), err)
+	if err != nil || len(keys) != 1 || keys[0] != "api_contract_admission_secret_create_global_v2" {
+		t.Fatalf("shared proxy should use only global creation capacity: %d keys, %v", len(keys), err)
 	}
 }
 func TestAPIJSONDefaultsAndValidation(t *testing.T) {
