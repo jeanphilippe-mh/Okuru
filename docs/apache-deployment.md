@@ -75,7 +75,7 @@ Verify malformed JSON gives HTTP 400 and JSON, no Location; a real WAF refusal r
 
 Deploy the drop-in only after reviewing `systemctl cat` for the actual service and confirming access to its certificate/key, environment file, data and log files. It requires a service restart. Umask does not retroactively change old ZIP permissions.
 
-The security.txt Encryption key is not its signing key. Publish the signing **public** key with fingerprint `521F8D84F35CA57C269DE63153F91DA3DB1CDC6A`, or re-sign with a key whose public counterpart is already published. Never publish a private key. No replacement key or signature has been fabricated in this proposal.
+The signed `/.well-known/security.txt` links to the public OpenPGP certificate in its `Encryption` field. The certificate with fingerprint `0F2082DD72BAF26551E45DD218F2B6BF38E6C718` contains both the signing key and the encryption subkey. Deploy both files together and check that the canonical URL and the exact encryption URI from the signed document return their original bytes. Never publish a private key or edit the clear-signed file after signing.
 
 References:
 - https://httpd.apache.org/docs/2.4/mod/core.html#errordocument
