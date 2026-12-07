@@ -156,6 +156,47 @@ func TestArchiveKDFUploadOriginLimit(t *testing.T) {
 	}
 }
 
+func TestArchiveKDFRateDenialPrecedesSlotReservation(t *testing.T) {
+	_ = configureCompatibilityRedis(t)
+	const shareID = "kdf-test-share"
+	for range 4 {
+		if ok, err := u.AllowIdentityAction(shareID, "file_kdf_share", 4, 24, time.Minute); err != nil || !ok {
+			t.Fatal("could not debit the share budget", ok, err)
+		}
+	}
+	rec := httptest.NewRecorder()
+	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), rec)
+	_, _, httpErr := reserveArchiveKDFWithinBudget(c, shareID, false, func(context.Context) (context.Context, func(), error) {
+		t.Fatal("a rate-limited archive request reached the KDF slot")
+		return nil, nil, nil
+	})
+	if httpErr == nil || httpErr.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "60" {
+		t.Fatalf("check returned %v with Retry-After %q", httpErr, rec.Header().Get("Retry-After"))
+	}
+}
+
+func TestArchiveKDFRechecksBudgetAndReleasesSlotOnDenial(t *testing.T) {
+	conn := configureCompatibilityRedis(t)
+	// Simulate the last debit being made between the read-only check and the
+	// enforcing debit. No encryption or file transfer is needed for this test.
+	key := u.REDIS_PREFIX + "admission_file_kdf_all_global"
+	if _, err := conn.Do("SET", key, 23, "PX", 60000); err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	rec := httptest.NewRecorder()
+	c := echo.New().NewContext(httptest.NewRequest(http.MethodPost, "/", nil), rec)
+	_, release, httpErr := reserveArchiveKDFWithinBudget(c, "", false, func(ctx context.Context) (context.Context, func(), error) {
+		if ok, err := u.AllowIdentityAction("global", "file_kdf_all", 24, 24, time.Minute); err != nil || !ok {
+			t.Fatal("could not debit the remaining budget", ok, err)
+		}
+		return ctx, func() { released = true }, nil
+	})
+	if httpErr == nil || httpErr.Code != http.StatusTooManyRequests || release != nil || !released {
+		t.Fatalf("a post-reservation denial must release the slot: error=%v released=%v", httpErr, released)
+	}
+}
+
 type compatibilityRenderer struct {
 	name string
 	data pongo2.Context
