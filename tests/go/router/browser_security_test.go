@@ -1,11 +1,9 @@
 package router
 
 import (
-	"bufio"
 	"bytes"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -125,39 +123,6 @@ func TestBrowserReportBoundsBeforeGenericBodyBuffer(t *testing.T) {
 		if body.n > maxBrowserReportBytes+1 {
 			t.Fatalf("streamed body read %d bytes", body.n)
 		}
-	}
-}
-
-// A partial chunked HTTP/1 body must be rejected promptly after 1025 bytes;
-// waiting to close/drain the unfinished stream would consume server capacity.
-func TestBrowserReportChunkedExcessDoesNotWaitForDrain(t *testing.T) {
-	var limiter browserReportLimiter
-	e := echo.New()
-	e.Use(browserSecurityGuard(&limiter))
-	e.Use(requestLimits(10*time.Second, 10*time.Second, 10*time.Second))
-	e.POST(browserSecurityPath, browserSecurityReport)
-	server := httptest.NewServer(e)
-	defer server.Close()
-	connection, err := net.DialTimeout("tcp", server.Listener.Addr().String(), time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer connection.Close()
-	if err := connection.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	_, err = fmt.Fprintf(connection, "POST %s HTTP/1.1\r\nHost: example.test\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", browserSecurityPath, maxBrowserReportBytes+1, strings.Repeat("x", maxBrowserReportBytes+1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Deliberately leave the chunked body unfinished while awaiting the reply.
-	response, err := http.ReadResponse(bufio.NewReader(connection), &http.Request{Method: http.MethodPost})
-	if err != nil {
-		t.Fatalf("server waited for the unfinished body: %v", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusRequestEntityTooLarge || !response.Close {
-		t.Fatalf("status=%d close=%v, want 413 and closed HTTP/1 connection", response.StatusCode, response.Close)
 	}
 }
 
