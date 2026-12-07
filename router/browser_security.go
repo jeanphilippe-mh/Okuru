@@ -86,12 +86,10 @@ func browserSecurityGuardWithClock(limiter *browserReportLimiter, now func() tim
 						"limit": maxBrowserReportsPerWindow, "window_seconds": int(browserReportWindow.Seconds()), "scope": "process",
 					})
 				}
-				closeUnreadHTTP1(c)
 				return c.NoContent(http.StatusTooManyRequests)
 			}
 			c.Set(browserReportLimiterKey, limiter)
 			if r.ContentLength > maxBrowserReportBytes {
-				closeUnreadHTTP1(c)
 				return c.NoContent(http.StatusRequestEntityTooLarge)
 			}
 			return next(c)
