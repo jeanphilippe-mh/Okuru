@@ -2,12 +2,11 @@ package utils
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"time"
 
 	"filippo.io/age"
@@ -63,7 +62,7 @@ func getUploadParts(s *UploadSession) (*uploadPartSet, error) {
 		return nil, uploadSessionError("unavailable")
 	}
 	set := localPartSet(s.ID)
-	if set != nil && set.generation != generation {
+	if set != nil && (set.generation != generation || set.root == nil) {
 		return nil, uploadSessionError("unavailable")
 	}
 	return set, nil
@@ -145,11 +144,12 @@ func AppendUploadPart(ctx context.Context, s *UploadSession, bearer string, inde
 			return pos, err
 		}
 	}
-	tmp, err := os.CreateTemp(set.dir, ".receiving-")
+	tmpName := ".receiving-" + rand.Text()
+	tmp, err := set.root.OpenFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return pos, ErrStorageCapacity
 	}
-	defer os.Remove(tmp.Name())
+	defer set.root.Remove(tmpName)
 	sealed, err := age.Encrypt(tmp, set.identity.Recipient())
 	if err != nil {
 		_ = tmp.Close()
@@ -213,12 +213,13 @@ func AppendUploadPart(ctx context.Context, s *UploadSession, bearer string, inde
 		return pos, err
 	}
 	p.end = pos + observed
-	p.path = filepath.Join(set.dir, fmt.Sprintf("%d-%d.age", index, pos))
-	if err = os.Link(tmp.Name(), p.path); err != nil {
+	// Ordering is authenticated inside the ciphertext, not encoded in disk paths.
+	p.name = rand.Text() + ".age"
+	if err = set.root.Link(tmpName, p.name); err != nil {
 		return pos, ErrStorageCapacity
 	}
-	if err = syncPublicationDir(set.dir); err != nil {
-		_ = os.Remove(p.path)
+	if err = syncPublicationDir(set.root); err != nil {
+		_ = set.root.Remove(p.name)
 		return pos, ErrStorageCapacity
 	}
 	set.pending = &p
@@ -226,7 +227,7 @@ func AppendUploadPart(ctx context.Context, s *UploadSession, bearer string, inde
 		// These own-session rejections are definitive. A connection error may
 		// have followed the commit; reconciliation must retain its witness.
 		if _, code := UploadSessionHTTPError(err); code == "part_limit" || code == "busy" || code == "expired" || code == "aborted" || code == "interrupted" {
-			if removeErr := os.Remove(p.path); removeErr == nil {
+			if removeErr := set.root.Remove(p.name); removeErr == nil {
 				set.pending = nil
 			}
 		}

@@ -34,11 +34,12 @@ func UploadPatchLimit() int64 {
 type uploadPart struct {
 	index      int
 	start, end int64
-	path       string
+	name       string
 }
 type uploadPartSet struct {
 	guard      *StoragePathGuard
-	dir        string
+	root       *os.Root
+	info       os.FileInfo
 	generation string
 	identity   *age.HybridIdentity
 	marker     *os.File
@@ -79,43 +80,65 @@ func prepareUploadPartsLocked(ctx context.Context, s *UploadSession) (*uploadPar
 	if !ok {
 		return nil, uploadSessionError("not_ready")
 	}
-	root, err := stagingRoot(FILEFOLDER)
+	name := uploadPartPrefix + s.ID
+	if !validUploadID(s.ID) || !filepath.IsLocal(name) || filepath.Base(name) != name {
+		return nil, uploadSessionError("invalid_id")
+	}
+	storage, err := stagingRoot(FILEFOLDER)
 	if err != nil {
 		return nil, ErrStorageCapacity
 	}
-	handedOff := false
+	parentGuard, err := AcquireStoragePathGuard(storage)
+	if err != nil {
+		return nil, ErrStorageCapacity
+	}
+	defer parentGuard.Close()
+	disk, err := openRuntimeArchiveRoot(storage)
+	if err != nil {
+		return nil, ErrStorageCapacity
+	}
+	defer disk.Close()
+
 	identity, err := age.GenerateHybridIdentity()
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(root, uploadPartPrefix+s.ID)
-	if err := os.Mkdir(dir, 0700); err != nil {
+	if err := disk.Mkdir(name, 0700); err != nil {
 		return nil, ErrStorageCapacity
 	}
+	info, err := disk.Lstat(name)
+	if err != nil || !info.IsDir() {
+		return nil, ErrStorageCapacity
+	}
+	set := &uploadPartSet{info: info, generation: sessionGeneration(), identity: identity, files: make([][]uploadPart, len(s.Metadata.Files))}
+	handedOff := false
 	defer func() {
 		if !handedOff {
-			_ = os.RemoveAll(dir)
+			set.closeHandles()
+			if current, err := disk.Lstat(name); err == nil && os.SameFile(info, current) {
+				_ = disk.RemoveAll(name)
+			}
 		}
 	}()
-	guard, err := AcquireStoragePathGuard(dir)
+	set.guard, err = AcquireStoragePathGuard(filepath.Join(storage, name))
 	if err != nil {
 		return nil, ErrStorageCapacity
 	}
-	defer func() {
-		if !handedOff {
-			_ = guard.Close()
-		}
-	}()
-	marker, err := os.OpenFile(filepath.Join(dir, "owner"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+	set.root, err = disk.OpenRoot(name)
 	if err != nil {
 		return nil, ErrStorageCapacity
 	}
-	locked, err := quotaTryLock(marker)
+	if opened, err := set.root.Stat("."); err != nil || !os.SameFile(info, opened) {
+		return nil, ErrStorageCapacity
+	}
+	set.marker, err = set.root.OpenFile("owner", os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, ErrStorageCapacity
+	}
+	locked, err := quotaTryLock(set.marker)
 	if err != nil || !locked {
-		_ = marker.Close()
 		return nil, ErrStorageCapacity
 	}
-	set := &uploadPartSet{dir: dir, guard: guard, generation: sessionGeneration(), identity: identity, marker: marker, files: make([][]uploadPart, len(s.Metadata.Files))}
 	uploadParts.Lock()
 	uploadParts.sets[s.ID] = set
 	uploadParts.Unlock()
@@ -145,7 +168,13 @@ func ReleaseUploadParts(id string) error {
 		return err
 	}
 	if info != nil {
-		if !info.IsDir() {
+		if !info.IsDir() || (set != nil && !os.SameFile(set.info, info)) {
+			if set != nil {
+				// Keep the identity for future cleanup checks, not the
+				// handles or encrypted block state of the retired session.
+				set.closeHandles()
+				set.identity, set.files, set.pending = nil, nil, nil
+			}
 			return ErrStorageCapacity
 		}
 		if set == nil {
@@ -160,26 +189,18 @@ func ReleaseUploadParts(id string) error {
 					return uploadSessionError("busy")
 				}
 			}
-		} else if set.marker != nil {
-			_ = quotaUnlock(set.marker)
-			_ = set.marker.Close()
-			set.marker = nil
 		}
-		if set != nil && set.guard != nil {
-			_ = set.guard.Close()
-			set.guard = nil
-		}
+	}
+	if set != nil {
+		// Windows cannot remove the directory while its handles are open.
+		set.closeHandles()
+	}
+	if info != nil {
 		if err := disk.RemoveAll(dir); err != nil {
 			return ErrStorageCapacity
 		}
 	}
 	if set != nil {
-		if set.marker != nil {
-			_ = set.marker.Close()
-		}
-		if set.guard != nil {
-			_ = set.guard.Close()
-		}
 		uploadParts.Lock()
 		delete(uploadParts.sets, id)
 		uploadParts.Unlock()
@@ -205,6 +226,7 @@ func SweepUploadParts(ctx context.Context) error {
 		return err
 	}
 	defer d.Close()
+	var cleanupErr error
 	for {
 		entries, err := d.ReadDir(128)
 		for _, entry := range entries {
@@ -226,19 +248,24 @@ func SweepUploadParts(ctx context.Context) error {
 				return e
 			}
 			owns, e := UploadSessionOwnsParts(ctx, id)
-			if e == nil && !owns {
-				e = ReleaseUploadParts(id)
+			if e != nil {
+				unlock()
+				return errors.Join(cleanupErr, e)
+			}
+			if !owns {
+				if e := ReleaseUploadParts(id); e != nil && cleanupErr == nil {
+					// One unavailable directory must not prevent other
+					// abandoned sessions from releasing their storage.
+					cleanupErr = e
+				}
 			}
 			unlock()
-			if e != nil {
-				return e
-			}
 		}
 		if errors.Is(err, io.EOF) {
-			return nil
+			return cleanupErr
 		}
 		if err != nil {
-			return err
+			return errors.Join(cleanupErr, err)
 		}
 	}
 }
@@ -262,12 +289,22 @@ func CloseUploadPartOwners() {
 	uploadParts.sets = make(map[string]*uploadPartSet)
 	uploadParts.Unlock()
 	for _, set := range sets {
-		if set.marker != nil {
-			_ = quotaUnlock(set.marker)
-			_ = set.marker.Close()
-		}
-		if set.guard != nil {
-			_ = set.guard.Close()
-		}
+		set.closeHandles()
+	}
+}
+
+func (set *uploadPartSet) closeHandles() {
+	if set.root != nil {
+		_ = set.root.Close()
+		set.root = nil
+	}
+	if set.marker != nil {
+		_ = quotaUnlock(set.marker)
+		_ = set.marker.Close()
+		set.marker = nil
+	}
+	if set.guard != nil {
+		_ = set.guard.Close()
+		set.guard = nil
 	}
 }

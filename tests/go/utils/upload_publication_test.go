@@ -14,6 +14,19 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestSyncPublicationDirRequiresOpenHandle(t *testing.T) {
+	dir, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncPublicationDir(dir); err == nil {
+		t.Fatal("sync reopened a publication directory after its handle was closed")
+	}
+}
+
 func TestPreparedPublicationRollsBackOnRedisWriteFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name, command string
