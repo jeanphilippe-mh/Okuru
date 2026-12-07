@@ -47,7 +47,6 @@ func secureMultipart(next echo.HandlerFunc) echo.HandlerFunc {
 			}
 		}
 		if err != nil {
-			closeUnreadHTTP1(c)
 			// Echo v5 BodyLimit returns a status sentinel rather than an
 			// *echo.HTTPError. Parsing may wrap it with errors.Join.
 			var tooLarge *http.MaxBytesError

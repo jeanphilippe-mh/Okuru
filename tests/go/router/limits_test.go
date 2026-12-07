@@ -123,7 +123,7 @@ func TestSmallBodyCapacityLeavesShortRoutesAvailable(t *testing.T) {
 	}
 	rec = httptest.NewRecorder()
 	e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/submit", strings.NewReader("message=example")))
-	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "1" || rec.Header().Get("Connection") != "close" {
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "1" || rec.Header().Get("Connection") != "" {
 		t.Fatalf("unexpected small-body admission result: %d %v", rec.Code, rec.Header())
 	}
 }

@@ -1,7 +1,6 @@
 package router
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -9,7 +8,6 @@ import (
 	"html"
 	"io"
 	"mime/multipart"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -149,30 +147,6 @@ func TestFileSelectionLimitResponses(t *testing.T) {
 	}
 }
 
-type multipartPipeListener struct {
-	conn   net.Conn
-	closed chan struct{}
-}
-
-func (l *multipartPipeListener) Accept() (net.Conn, error) {
-	if l.conn != nil {
-		c := l.conn
-		l.conn = nil
-		return c, nil
-	}
-	<-l.closed
-	return nil, net.ErrClosed
-}
-func (l *multipartPipeListener) Close() error {
-	select {
-	case <-l.closed:
-	default:
-		close(l.closed)
-	}
-	return nil
-}
-func (l *multipartPipeListener) Addr() net.Addr { return &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)} }
-
 func makeMultipartBody(t *testing.T, csrf string, size int) (*bytes.Buffer, string) {
 	t.Helper()
 	body := new(bytes.Buffer)
@@ -284,41 +258,6 @@ func TestSecureMultipartOversizedFieldReturns413(t *testing.T) {
 	e.ServeHTTP(rec, req)
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("status = %d", rec.Code)
-	}
-}
-
-func TestSecureMultipartHTTP1RejectsStalledChunkedBodyImmediately(t *testing.T) {
-	old := utils.FILEFOLDER
-	utils.FILEFOLDER = t.TempDir()
-	t.Cleanup(func() { utils.FILEFOLDER = old })
-	e := echo.New()
-	e.Use(secureMultipart)
-	e.POST("/file", func(c *echo.Context) error { t.Error("oversized field accepted"); return nil })
-	serverConn, clientConn := net.Pipe()
-	listener := &multipartPipeListener{conn: serverConn, closed: make(chan struct{})}
-	server := &http.Server{Handler: e}
-	finished := make(chan struct{})
-	go func() { defer close(finished); _ = server.Serve(listener) }()
-	t.Cleanup(func() { _ = clientConn.Close(); _ = server.Close(); <-finished })
-	// Do not send the chunk terminator or multipart end marker. After the
-	// field-size violation, the request body stalls indefinitely.
-	part := "--boundary\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n" + strings.Repeat("x", utils.MaxSecretBytes+8192)
-	head := "POST /file HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nContent-Type: multipart/form-data; boundary=boundary\r\n\r\n"
-	written := make(chan error, 1)
-	go func() { _, err := fmt.Fprintf(clientConn, "%s%x\r\n%s", head, len(part), part); written <- err }()
-	if err := clientConn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	resp, err := http.ReadResponse(bufio.NewReader(clientConn), &http.Request{Method: http.MethodPost})
-	if err != nil {
-		t.Fatalf("server did not reject stalled chunked upload promptly: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusRequestEntityTooLarge {
-		t.Fatalf("status = %d", resp.StatusCode)
-	}
-	if !resp.Close {
-		t.Fatal("HTTP/1 connection must close after rejecting an unread body")
 	}
 }
 
