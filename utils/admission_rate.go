@@ -20,6 +20,7 @@ const admissionRateLua = `
 local perLimit = tonumber(ARGV[1])
 local globalLimit = tonumber(ARGV[2])
 local window = tonumber(ARGV[3])
+local checkOnly = ARGV[4] == '1'
 if not perLimit or not globalLimit or not window or perLimit < 1 or globalLimit < 1 or window < 1 then
     return redis.error_reply('invalid admission limits')
 end
@@ -29,7 +30,7 @@ local session = KEYS[3]
 if session then
     local state, owner, generation, charged = unpack(redis.call('HMGET', session,
         'state', 'creator', 'generation', 'file_create_charged'))
-    if state ~= 'finalizing' or owner ~= ARGV[4] or generation ~= ARGV[5] then
+    if state ~= 'finalizing' or owner ~= ARGV[5] or generation ~= ARGV[6] then
         return redis.error_reply('file creation session unavailable')
     end
     if charged == '1' then return 1 end
@@ -50,6 +51,7 @@ local per, perTTL = readCounter(KEYS[1])
 local total, totalTTL = readCounter(KEYS[2])
 if not per or not total then return redis.error_reply('invalid admission counter') end
 if per >= perLimit or total >= globalLimit then return 0 end
+if checkOnly then return 1 end
 -- Reserve the marker before either counter. If a SET is rejected, undo
 -- successful changes before returning. PX preserves the original window.
 if session then redis.call('HSET', session, 'file_create_charged', '1') end
@@ -75,7 +77,13 @@ var preparedAdmissionRateScript = redis.NewScript(3, admissionRateLua)
 // AllowClientAction applies per-origin and global admission budgets. The
 // identity is derived only from the connection and explicitly trusted proxies.
 func AllowClientAction(r *http.Request, action string, perClient, global int, window time.Duration) (bool, error) {
-	return allowClientAction(r, action, perClient, global, window, "", "")
+	return allowClientAction(r, action, perClient, global, window, false, "", "")
+}
+
+// CheckClientAction checks the same budgets without creating or changing any
+// counter. A caller that proceeds must still use AllowClientAction to debit.
+func CheckClientAction(r *http.Request, action string, perClient, global int, window time.Duration) (bool, error) {
+	return allowClientAction(r, action, perClient, global, window, true, "", "")
 }
 
 // AllowPreparedFileCreation spends the same origin and global budgets as the
@@ -84,10 +92,10 @@ func AllowPreparedFileCreation(r *http.Request, id, bearer string, perClient, gl
 	if !validUploadID(id) || !validUploadSecret(bearer) {
 		return false, ErrAdmissionUnavailable
 	}
-	return allowClientAction(r, "file_create", perClient, global, window, id, bearer)
+	return allowClientAction(r, "file_create", perClient, global, window, false, id, bearer)
 }
 
-func allowClientAction(r *http.Request, action string, perClient, global int, window time.Duration, id, bearer string) (bool, error) {
+func allowClientAction(r *http.Request, action string, perClient, global int, window time.Duration, checkOnly bool, id, bearer string) (bool, error) {
 	identity, err := ClientIdentity(r)
 	if err != nil {
 		return false, err
@@ -98,16 +106,21 @@ func allowClientAction(r *http.Request, action string, perClient, global int, wi
 		// shared by everyone. The global capacity budget still applies.
 		perClient = global
 	}
-	return allowIdentityAction(identity, action, perClient, global, window, id, bearer)
+	return allowIdentityAction(identity, action, perClient, global, window, checkOnly, id, bearer)
 }
 
 // AllowIdentityAction is also suitable for limiting a share by its canonical
 // public identifier. Callers must never pass a bearer key or secret.
 func AllowIdentityAction(identity, action string, perIdentity, global int, window time.Duration) (bool, error) {
-	return allowIdentityAction(identity, action, perIdentity, global, window, "", "")
+	return allowIdentityAction(identity, action, perIdentity, global, window, false, "", "")
 }
 
-func allowIdentityAction(identity, action string, perIdentity, global int, window time.Duration, id, bearer string) (bool, error) {
+// CheckIdentityAction checks a per-identity and global budget without a debit.
+func CheckIdentityAction(identity, action string, perIdentity, global int, window time.Duration) (bool, error) {
+	return allowIdentityAction(identity, action, perIdentity, global, window, true, "", "")
+}
+
+func allowIdentityAction(identity, action string, perIdentity, global int, window time.Duration, checkOnly bool, id, bearer string) (bool, error) {
 	if identity == "" || len(identity) > 128 || action == "" || len(action) > 32 || perIdentity < 1 || perIdentity > 1_000_000 || global < 1 || global > 1_000_000 || window < time.Second || window > 24*time.Hour {
 		return false, ErrAdmissionUnavailable
 	}
@@ -132,7 +145,7 @@ func allowIdentityAction(identity, action string, perIdentity, global int, windo
 		key, _ := UploadSessionRedisKeys(id)
 		args = args.Add(key)
 	}
-	args = args.Add(perIdentity, global, window.Milliseconds())
+	args = args.Add(perIdentity, global, window.Milliseconds(), checkOnly)
 	if id != "" {
 		args = args.Add(uploadDigest(bearer), sessionGeneration())
 	}
