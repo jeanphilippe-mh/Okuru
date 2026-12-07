@@ -51,30 +51,24 @@ func receivePreparedMultipart(c *echo.Context, next echo.HandlerFunc) error {
 	id, bearer := r.Header.Get("Upload-Id"), utils.UploadBearer(r)
 	media, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || media != "multipart/form-data" || params["boundary"] == "" {
-		closeUnreadHTTP1(c)
 		return echo.ErrUnsupportedMediaType
 	}
 	session, err := utils.AuthorizeUploadSession(r.Context(), id, bearer, false)
 	if err != nil {
-		closeUnreadHTTP1(c)
 		return controllers.UploadSessionErrorResponse(c, err)
 	}
 	if session.Mode != "multipart" {
-		closeUnreadHTTP1(c)
 		return c.JSON(409, map[string]string{"code": "wrong_mode", "message": "Multipart session required"})
 	}
 	if session.State == "ready" {
-		closeUnreadHTTP1(c)
 		return c.JSON(409, map[string]string{"code": "already_ready", "message": "Share already published"})
 	}
 	release, err := utils.LockUploadSession(id)
 	if err != nil {
-		closeUnreadHTTP1(c)
 		return controllers.UploadSessionErrorResponse(c, err)
 	}
 	defer release()
 	if err = utils.BeginMultipartAttempt(r.Context(), id, bearer, r.ContentLength); err != nil {
-		closeUnreadHTTP1(c)
 		return controllers.UploadSessionErrorResponse(c, err)
 	}
 	defer func() {
