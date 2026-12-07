@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -25,8 +26,10 @@ type deadlineRecorder struct {
 func testRequestLimits(idle, read, write time.Duration) echo.MiddlewareFunc {
 	return requestLimitsWithUploadLease(idle, read, write, func(*http.Request, time.Duration) (func(), error) {
 		return func() {}, nil
-	})
+	}, allowTestMultipartStorage)
 }
+
+func allowTestMultipartStorage(*http.Request) (bool, error) { return true, nil }
 
 func (r *deadlineRecorder) SetReadDeadline(deadline time.Time) error {
 	r.readDeadlines = append(r.readDeadlines, deadline)
@@ -171,7 +174,7 @@ func TestUploadConcurrencyIsBounded(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			req := httptest.NewRequest(http.MethodPost, "/file", nil)
+			req := httptest.NewRequest(http.MethodPost, "/file", strings.NewReader("--test--\r\n"))
 			req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=test")
 			e.ServeHTTP(httptest.NewRecorder(), req)
 		}()
@@ -185,7 +188,7 @@ func TestUploadConcurrencyIsBounded(t *testing.T) {
 			t.Fatal("upload did not start")
 		}
 	}
-	req := httptest.NewRequest(http.MethodPost, "/file", nil)
+	req := httptest.NewRequest(http.MethodPost, "/file", strings.NewReader("--test--\r\n"))
 	req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=test")
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
@@ -209,10 +212,10 @@ func TestUploadLeaseAdmissionFailsClosed(t *testing.T) {
 			e := echo.New()
 			e.Use(requestLimitsWithUploadLease(time.Minute, time.Hour, time.Hour, func(*http.Request, time.Duration) (func(), error) {
 				return nil, tt.err
-			}))
+			}, allowTestMultipartStorage))
 			called := false
 			e.POST("/file", func(c *echo.Context) error { called = true; return c.NoContent(http.StatusOK) })
-			req := httptest.NewRequest(http.MethodPost, "/file", nil)
+			req := httptest.NewRequest(http.MethodPost, "/file", strings.NewReader("--test--\r\n"))
 			req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=test")
 			rec := httptest.NewRecorder()
 			e.ServeHTTP(rec, req)
@@ -228,7 +231,7 @@ func TestUploadLeaseIsEnforcedByRequestMiddleware(t *testing.T) {
 	oldFolder := utils.FILEFOLDER
 	utils.FILEFOLDER = t.TempDir()
 	t.Cleanup(func() { utils.FILEFOLDER = oldFolder })
-	r := httptest.NewRequest(http.MethodPost, "/file", nil)
+	r := httptest.NewRequest(http.MethodPost, "/file", strings.NewReader("--test--\r\n"))
 	r.RemoteAddr = "192.0.2.9:1234"
 	r.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=test")
 	release, err := acquireUploadLease(r, time.Minute)
@@ -245,7 +248,7 @@ func TestUploadLeaseIsEnforcedByRequestMiddleware(t *testing.T) {
 		t.Fatalf("same client should be limited, got %d", rec.Code)
 	}
 	release()
-	r2 := httptest.NewRequest(http.MethodPost, "/file", nil)
+	r2 := httptest.NewRequest(http.MethodPost, "/file", strings.NewReader("--test--\r\n"))
 	r2.RemoteAddr = "192.0.2.9:1235"
 	r2.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=test")
 	rec = httptest.NewRecorder()
@@ -255,21 +258,108 @@ func TestUploadLeaseIsEnforcedByRequestMiddleware(t *testing.T) {
 	}
 }
 
-func TestUploadQuotaRejectsBeforeParsing(t *testing.T) {
+func TestUploadQuotaRejectsBeforeStaging(t *testing.T) {
 	oldFolder := utils.FILEFOLDER
 	utils.FILEFOLDER = t.TempDir()
 	t.Cleanup(func() { utils.FILEFOLDER = oldFolder })
 	t.Setenv("OKURU_STORAGE_QUOTA_BYTES", "1")
 	e := echo.New()
-	e.Use(testRequestLimits(time.Minute, time.Hour, time.Hour))
+	e.Use(testRequestLimits(time.Minute, time.Hour, time.Hour), secureMultipart)
 	called := false
 	e.POST("/file", func(c *echo.Context) error { called = true; return c.NoContent(http.StatusOK) })
-	req := httptest.NewRequest(http.MethodPost, "/file", strings.NewReader("body"))
-	req.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=test")
+	body, contentType := makeMultipartBody(t, "test-token", 1)
+	req := httptest.NewRequest(http.MethodPost, "/file", body)
+	req.Header.Set(echo.HeaderContentType, contentType)
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 	if rec.Code != http.StatusInsufficientStorage || called {
 		t.Fatalf("quota status=%d, handler called=%v", rec.Code, called)
+	}
+	entries, err := os.ReadDir(utils.FILEFOLDER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".okuru-multipart-") {
+			t.Fatalf("Quota denial created a staging directory: %s", entry.Name())
+		}
+	}
+}
+
+func TestInvalidMultipartSkipsStorageAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name, contentType, body string
+		wantLeases              int
+	}{
+		{name: "missing boundary", contentType: "multipart/form-data", body: "invalid"},
+		{name: "invalid boundary", contentType: `multipart/form-data; boundary="invalid@delimiter"`, body: "invalid"},
+		{name: "empty body", contentType: "multipart/form-data; boundary=test"},
+		{name: "incomplete form", contentType: "multipart/form-data; boundary=test", body: "incomplete", wantLeases: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leases := 0
+			e := echo.New()
+			e.Use(requestLimitsWithUploadLease(time.Minute, time.Hour, time.Hour, func(*http.Request, time.Duration) (func(), error) {
+				leases++
+				return func() {}, nil
+			}, func(*http.Request) (bool, error) {
+				t.Fatal("Invalid multipart input reached storage admission")
+				return false, nil
+			}), secureMultipart)
+			e.POST("/file", func(*echo.Context) error {
+				t.Fatal("Invalid multipart input reached the upload handler")
+				return nil
+			})
+			req := httptest.NewRequest(http.MethodPost, "/file", strings.NewReader(tc.body))
+			req.Header.Set(echo.HeaderContentType, tc.contentType)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest || leases != tc.wantLeases {
+				t.Fatalf("Status = %d, leases = %d. Want %d, %d", rec.Code, leases, http.StatusBadRequest, tc.wantLeases)
+			}
+		})
+	}
+}
+
+func TestMultipartStorageAdmissionRefusalSkipsFilesystem(t *testing.T) {
+	oldFolder := utils.FILEFOLDER
+	utils.FILEFOLDER = t.TempDir()
+	t.Cleanup(func() { utils.FILEFOLDER = oldFolder })
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{name: "budget exhausted", status: http.StatusTooManyRequests},
+		{name: "budget unavailable", err: errors.New("simulated outage"), status: http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := echo.New()
+			e.Use(requestLimitsWithUploadLease(time.Minute, time.Hour, time.Hour, func(*http.Request, time.Duration) (func(), error) {
+				return func() {}, nil
+			}, func(*http.Request) (bool, error) {
+				return false, tc.err
+			}), secureMultipart)
+			e.POST("/file", func(*echo.Context) error {
+				t.Fatal("Refused multipart input reached the upload handler")
+				return nil
+			})
+			body, contentType := makeMultipartBody(t, "test-token", 1)
+			req := httptest.NewRequest(http.MethodPost, "/file", body)
+			req.Header.Set(echo.HeaderContentType, contentType)
+			rec := httptest.NewRecorder()
+			e.ServeHTTP(rec, req)
+			if rec.Code != tc.status {
+				t.Fatalf("Status = %d. Want %d", rec.Code, tc.status)
+			}
+			if tc.status == http.StatusTooManyRequests && rec.Header().Get(echo.HeaderRetryAfter) == "" {
+				t.Fatal("Rate-limited response lacks Retry-After")
+			}
+			entries, err := os.ReadDir(utils.FILEFOLDER)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("Refused request wrote to upload storage: %v, %v", entries, err)
+			}
+		})
 	}
 }
 

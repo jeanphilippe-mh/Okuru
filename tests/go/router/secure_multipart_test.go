@@ -40,7 +40,7 @@ func TestFileSelectionLimitResponses(t *testing.T) {
 	ConfigureErrorHandler(e, t.TempDir())
 	e.Use(requestLimitsWithUploadLease(time.Minute, time.Minute, time.Minute, func(*http.Request, time.Duration) (func(), error) {
 		return func() {}, nil
-	}))
+	}, allowTestMultipartStorage))
 	e.Use(secureMultipart)
 	e.POST("/file", func(*echo.Context) error { t.Fatal("rejected upload reached the handler"); return nil })
 	for _, tc := range []struct {
