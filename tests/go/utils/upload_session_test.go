@@ -96,30 +96,6 @@ func TestUploadSessionInvalidChunkSize(t *testing.T) {
 	}
 }
 
-func TestUploadSessionRollbackAfterQuotaDenial(t *testing.T) {
-	_, r, m := sessionTestSetup(t)
-	ctx := context.Background()
-	id, bearer := uuid.NewString(), newUploadSecret()
-	s, _, err := PrepareFileUploadSession(ctx, r, id, bearer, m)
-	if err != nil {
-		t.Fatal(err)
-	}
-	uploadPartsCleanup.RLock()
-	previous := uploadPartsCleanup.prepare
-	uploadPartsCleanup.RUnlock()
-	t.Cleanup(func() { SetUploadSessionPartsPrepare(previous) })
-	SetUploadSessionPartsPrepare(func(*UploadSession) error { return ErrStorageCapacity })
-	if err := ReserveUploadSessionParts(ctx, s, bearer); err != ErrStorageCapacity {
-		t.Fatalf("quota refusal: %v", err)
-	}
-	if _, err := AuthorizeUploadSession(ctx, id, bearer, false); err != uploadSessionError("aborted") {
-		t.Fatal(err)
-	}
-	if _, _, err := PrepareFileUploadSession(ctx, r, uuid.NewString(), newUploadSecret(), m); err != nil {
-		t.Fatal("quota refusal retained active slot", err)
-	}
-}
-
 func TestUploadSessionSlotAndRedisBudgets(t *testing.T) {
 	c, r, m := sessionTestSetup(t)
 	ctx := context.Background()

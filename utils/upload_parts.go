@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -38,16 +37,14 @@ type uploadPart struct {
 	path       string
 }
 type uploadPartSet struct {
-	guard       *StoragePathGuard
-	entryBudget int64
-	dir         string
-	generation  string
-	identity    *age.HybridIdentity
-	quota       *StorageReservation
-	marker      *os.File
-	files       [][]uploadPart
-	count       int
-	pending     *uploadPart
+	guard      *StoragePathGuard
+	dir        string
+	generation string
+	identity   *age.HybridIdentity
+	marker     *os.File
+	files      [][]uploadPart
+	count      int
+	pending    *uploadPart
 }
 
 var uploadParts = struct {
@@ -57,7 +54,6 @@ var uploadParts = struct {
 
 func init() {
 	SetUploadSessionPartsCleanup(ReleaseUploadParts)
-	SetUploadSessionPartsPrepare(PrepareUploadParts)
 }
 
 func localPartSet(id string) *uploadPartSet {
@@ -66,91 +62,35 @@ func localPartSet(id string) *uploadPartSet {
 	return uploadParts.sets[id]
 }
 
-// Serialize first-time reservations and account for the worst-case future
-// entry count, including blocks not yet present in the directory walk.
+// Coordinate the lifetime of staging ownership with service shutdown.
 var partAdmission sync.Mutex
 
-func checkUploadPartEntries(root string, needed int64) error {
-	remaining := int64(maxQuotaScanEntries) - needed
-	active := make(map[string]bool)
-	uploadParts.Lock()
-	for _, set := range uploadParts.sets {
-		if filepath.Dir(set.dir) == root {
-			active[set.dir] = true
-			remaining -= set.entryBudget
-		}
-	}
-	uploadParts.Unlock()
-	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || remaining < 1 {
-			return ErrStorageCapacity
-		}
-		if active[path] {
-			return filepath.SkipDir
-		}
-		remaining--
-		if entry.IsDir() && path == filepath.Join(root, quotaRegistryName) {
-			return filepath.SkipDir
-		}
-		return nil
-	})
-}
-
-func PrepareUploadParts(s *UploadSession) error {
-	if s == nil || !validUploadID(s.ID) || s.Mode != "blocks" || s.Metadata == nil {
-		return uploadSessionError("invalid_manifest")
-	}
+// The caller holds the session lock and has reserved space for the first block.
+func prepareUploadPartsLocked(ctx context.Context, s *UploadSession) (*uploadPartSet, error) {
 	partAdmission.Lock()
 	defer partAdmission.Unlock()
-	if set := localPartSet(s.ID); set != nil && set.generation == sessionGeneration() {
-		return nil
+	if set := localPartSet(s.ID); set != nil {
+		return set, nil
 	}
-	unlock, err := LockUploadSession(s.ID)
+	ok, err := UploadSessionOwnsParts(ctx, s.ID)
 	if err != nil {
-		return err
-	}
-	defer unlock()
-	if set := localPartSet(s.ID); set != nil && set.generation == sessionGeneration() {
-		return nil
-	}
-	ok, err := UploadSessionOwnsParts(context.Background(), s.ID)
-	if err != nil {
-		return err
+		return nil, err
 	}
 	if !ok {
-		return uploadSessionError("not_ready")
+		return nil, uploadSessionError("not_ready")
 	}
 	root, err := stagingRoot(FILEFOLDER)
 	if err != nil {
-		return ErrStorageCapacity
-	}
-	possible := min(int64(maxUploadParts), s.Total)
-	if s.Total < 0 || checkUploadPartVolume(root, possible+8) != nil || checkUploadPartEntries(root, possible+8) != nil {
-		return ErrStorageCapacity
-	}
-	// The existing reservation budgets two copies. Padding each with one
-	// allocation unit per possible age record covers its metadata and rounding.
-	budget, err := quotaAdd(s.Total, (possible+1)*(64<<10))
-	if err != nil {
-		return err
-	}
-	quota, err := ReserveEncryptedUploadStorage(root, budget, len(s.Metadata.Files))
-	if err != nil {
-		return err
+		return nil, ErrStorageCapacity
 	}
 	handedOff := false
-	defer func() {
-		if !handedOff {
-			quota.Release()
-		}
-	}()
 	identity, err := age.GenerateHybridIdentity()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	dir := filepath.Join(root, uploadPartPrefix+s.ID)
 	if err := os.Mkdir(dir, 0700); err != nil {
-		return ErrStorageCapacity
+		return nil, ErrStorageCapacity
 	}
 	defer func() {
 		if !handedOff {
@@ -159,7 +99,7 @@ func PrepareUploadParts(s *UploadSession) error {
 	}()
 	guard, err := AcquireStoragePathGuard(dir)
 	if err != nil {
-		return ErrStorageCapacity
+		return nil, ErrStorageCapacity
 	}
 	defer func() {
 		if !handedOff {
@@ -168,19 +108,19 @@ func PrepareUploadParts(s *UploadSession) error {
 	}()
 	marker, err := os.OpenFile(filepath.Join(dir, "owner"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
-		return ErrStorageCapacity
+		return nil, ErrStorageCapacity
 	}
 	locked, err := quotaTryLock(marker)
 	if err != nil || !locked {
 		_ = marker.Close()
-		return ErrStorageCapacity
+		return nil, ErrStorageCapacity
 	}
-	set := &uploadPartSet{dir: dir, guard: guard, entryBudget: possible + 8, generation: sessionGeneration(), identity: identity, quota: quota, marker: marker, files: make([][]uploadPart, len(s.Metadata.Files))}
+	set := &uploadPartSet{dir: dir, guard: guard, generation: sessionGeneration(), identity: identity, marker: marker, files: make([][]uploadPart, len(s.Metadata.Files))}
 	uploadParts.Lock()
 	uploadParts.sets[s.ID] = set
 	uploadParts.Unlock()
 	handedOff = true
-	return nil
+	return set, nil
 }
 
 // Caller owns the session lock. Directory names are canonical UUIDs in the
@@ -240,7 +180,6 @@ func ReleaseUploadParts(id string) error {
 		if set.guard != nil {
 			_ = set.guard.Close()
 		}
-		set.quota.Release()
 		uploadParts.Lock()
 		delete(uploadParts.sets, id)
 		uploadParts.Unlock()
@@ -330,6 +269,5 @@ func CloseUploadPartOwners() {
 		if set.guard != nil {
 			_ = set.guard.Close()
 		}
-		set.quota.Release()
 	}
 }

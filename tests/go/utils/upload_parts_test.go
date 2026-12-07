@@ -43,13 +43,7 @@ func TestUploadPartsEncryptedStorageAndCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = PrepareUploadParts(s); err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() { _ = ReleaseUploadParts(id) })
-	if err = PrepareUploadParts(s); err != nil {
-		t.Fatal("duplicate reservation", err)
-	}
 	if _, err = AppendUploadPart(ctx, s, bearer, 0, 0, 16, 20, strings.NewReader("short")); err == nil {
 		t.Fatal("accepted truncated PATCH")
 	}
@@ -128,10 +122,81 @@ func TestUploadPartsReservationFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = PrepareUploadParts(s); !errors.Is(err, ErrStorageCapacity) {
+	if _, err = AppendUploadPart(t.Context(), s, bearer, 0, 0, 1, 1, strings.NewReader("a")); !errors.Is(err, ErrStorageCapacity) {
 		t.Fatal("expected an admission refusal", err)
 	}
 	if _, err = os.Stat(filepath.Join(FILEFOLDER, uploadPartPrefix+id)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("unreserved staging directory exists")
+	}
+	if offset, err := ConfirmedUploadOffset(t.Context(), s.ID, bearer, 0); err != nil || offset != 0 {
+		t.Fatalf("storage refusal changed the session: offset %d, error %v", offset, err)
+	}
+	t.Setenv("OKURU_STORAGE_QUOTA_BYTES", "2097152")
+	t.Cleanup(func() { _ = ReleaseUploadParts(id) })
+	if offset, err := AppendUploadPart(t.Context(), s, bearer, 0, 0, 1, 1, strings.NewReader("a")); err != nil || offset != 1 {
+		t.Fatalf("retry after storage becomes available: offset %d, error %v", offset, err)
+	}
+}
+
+func TestUploadPartsBudgetFollowsActualWrites(t *testing.T) {
+	_, req, manifest := sessionTestSetup(t)
+	prev := FILEFOLDER
+	FILEFOLDER = t.TempDir()
+	t.Cleanup(func() { FILEFOLDER = prev })
+	t.Setenv("OKURU_STORAGE_MIN_FREE_BYTES", "1")
+	t.Setenv("OKURU_STORAGE_QUOTA_BYTES", "2097152")
+
+	MaxFileSize = 128 << 20
+	manifest.Metadata.Files = []DirectFileSpec{{Name: "large.bin", Size: MaxFileSize}}
+	id, bearer := uuid.NewString(), newUploadSecret()
+	session, _, err := PrepareFileUploadSession(t.Context(), req, id, bearer, manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ReleaseUploadParts(id) })
+	if offset, err := AppendUploadPart(t.Context(), session, bearer, 0, 0, 0, 1024, strings.NewReader("")); err != nil || offset != 0 {
+		t.Fatalf("Empty PATCH: offset %d, error %v", offset, err)
+	}
+	if localPartSet(id) != nil {
+		t.Fatal("No-data session allocated an upload part set")
+	}
+	if _, err := os.Stat(filepath.Join(FILEFOLDER, uploadPartPrefix+id)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("No-data session left a staging directory: %v", err)
+	}
+	if offset, err := AppendUploadPart(t.Context(), session, bearer, 0, 0, 3, 1024, strings.NewReader("abc")); err != nil || offset != 3 {
+		t.Fatalf("Small block within quota: offset %d, error %v", offset, err)
+	}
+	// The unfinished large file must not monopolize capacity. Only its sealed
+	// three-byte block and encryption overhead now count against the quota.
+	next, err := ReserveFinalArchiveStorage(FILEFOLDER, 1024, 1)
+	if err != nil {
+		t.Fatalf("Small independent archive lost capacity: %v", err)
+	}
+	next.Release()
+}
+
+func TestUploadPartsReadEmptyFilesWithoutStaging(t *testing.T) {
+	_, req, manifest := sessionTestSetup(t)
+	prev := FILEFOLDER
+	FILEFOLDER = t.TempDir()
+	t.Cleanup(func() { FILEFOLDER = prev })
+	manifest.Metadata.Files = []DirectFileSpec{{Name: "empty.txt", Size: 0}}
+	id, bearer := uuid.NewString(), newUploadSecret()
+	session, _, err := PrepareFileUploadSession(t.Context(), req, id, bearer, manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources, err := UploadPartSources(t.Context(), session, bearer)
+	if err != nil || len(sources) != 1 || sources[0].Filename != "empty.txt" || sources[0].Size != 0 {
+		t.Fatalf("Unexpected empty file sources: %d, error %v", len(sources), err)
+	}
+	in, err := sources[0].Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, readErr := in.Read(make([]byte, 1))
+	closeErr := in.Close()
+	if n != 0 || !errors.Is(readErr, io.EOF) || closeErr != nil || localPartSet(id) != nil {
+		t.Fatalf("Empty file opened staging or returned data: %d, %v, %v", n, readErr, closeErr)
 	}
 }

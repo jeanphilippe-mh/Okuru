@@ -16,17 +16,26 @@ func UploadPartSources(ctx context.Context, s *UploadSession, bearer string) ([]
 	if err != nil {
 		return nil, err
 	}
-	if err := set.reconcile(ctx, s.ID, bearer); err != nil {
-		return nil, err
+	if set != nil {
+		if err := set.reconcile(ctx, s.ID, bearer); err != nil {
+			return nil, err
+		}
+	} else if s.Total != 0 {
+		return nil, uploadSessionError("not_ready")
 	}
-	sources := make([]UploadArchiveSource, 0, len(set.files))
+	sources := make([]UploadArchiveSource, 0, len(s.Metadata.Files))
 	for index, spec := range s.Metadata.Files {
 		offset, err := ConfirmedUploadOffset(ctx, s.ID, bearer, index)
 		if err != nil {
 			return nil, err
 		}
 		var end int64
-		parts := set.files[index]
+		var parts []uploadPart
+		var identity *age.HybridIdentity
+		if set != nil {
+			parts = set.files[index]
+			identity = set.identity
+		}
 		for _, p := range parts {
 			if p.start != end || p.end <= p.start || p.index != index {
 				return nil, uploadSessionError("unavailable")
@@ -37,7 +46,7 @@ func UploadPartSources(ctx context.Context, s *UploadSession, bearer string) ([]
 			return nil, uploadSessionError("not_ready")
 		}
 		sources = append(sources, UploadArchiveSource{Filename: spec.Name, Size: spec.Size, Open: func() (io.ReadCloser, error) {
-			return &uploadPartsReader{ctx: ctx, identity: set.identity, parts: parts}, nil
+			return &uploadPartsReader{ctx: ctx, identity: identity, parts: parts}, nil
 		}})
 	}
 	return sources, nil
