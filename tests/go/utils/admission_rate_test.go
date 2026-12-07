@@ -93,6 +93,36 @@ func TestAdmissionGlobalBudgetAndExpiry(t *testing.T) {
 	}
 }
 
+func TestAdmissionChecksDoNotCreateOrDebitCounters(t *testing.T) {
+	conn := admissionTestRedis(t)
+	request := httptest.NewRequest("POST", "/", nil)
+	request.RemoteAddr = "192.0.2.5:12345"
+
+	ok, err := CheckClientAction(request, "test_preview", 2, 2, time.Minute)
+	if err != nil || !ok {
+		t.Fatal("empty budget check failed", ok, err)
+	}
+	globalKey := REDIS_PREFIX + "admission_test_preview_global"
+	if exists, err := redis.Bool(conn.Do("EXISTS", globalKey)); exists || err != nil {
+		t.Fatal("read-only check created a global counter", exists, err)
+	}
+	if ok, err := AllowClientAction(request, "test_preview", 2, 2, time.Minute); err != nil || !ok {
+		t.Fatal("first debit failed", ok, err)
+	}
+	if ok, err := CheckIdentityAction("192.0.2.5", "test_preview", 2, 2, time.Minute); err != nil || !ok {
+		t.Fatal("remaining budget check failed", ok, err)
+	}
+	if n, err := redis.Int(conn.Do("GET", globalKey)); n != 1 || err != nil {
+		t.Fatal("read-only check changed the counter", n, err)
+	}
+	if ok, err := AllowClientAction(request, "test_preview", 2, 2, time.Minute); err != nil || !ok {
+		t.Fatal("second debit failed", ok, err)
+	}
+	if ok, err := CheckClientAction(request, "test_preview", 2, 2, time.Minute); err != nil || ok {
+		t.Fatal("read-only check ignored an exhausted budget", ok, err)
+	}
+}
+
 func TestAdmissionRejectsUnboundedOrInvalidInputs(t *testing.T) {
 	for _, tc := range []struct {
 		identity, action string
@@ -121,6 +151,9 @@ func TestAdmissionRejectsCorruptOrPersistentCounters(t *testing.T) {
 		// closed, without allocating the global counter.
 		if _, err := conn.Do("SET", key, raw); err != nil {
 			t.Fatal(err)
+		}
+		if ok, err := CheckIdentityAction(identity, "test_corrupt", 3, 5, time.Minute); err == nil || ok {
+			t.Fatalf("read-only check accepted invalid counter %q", raw)
 		}
 		if ok, err := AllowIdentityAction(identity, "test_corrupt", 3, 5, time.Minute); err == nil || ok {
 			t.Fatalf("invalid counter %q was accepted", raw)
