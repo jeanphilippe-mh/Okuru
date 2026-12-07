@@ -252,7 +252,7 @@ func publicAssets(publicfolder string) echo.MiddlewareFunc {
 		},
 		// Echo v5's default filesystem is rooted at the working directory.
 		// Okuru serves assets next to the executable, which can be elsewhere.
-		Filesystem: os.DirFS(publicfolder),
+		Filesystem: disclosureAssets{os.DirFS(publicfolder)},
 		Root:       ".",
 		HTML5:      true,
 		Browse:     false,
