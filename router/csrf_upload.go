@@ -29,7 +29,6 @@ func rejectCrossSiteMultipartUpload(next echo.HandlerFunc) echo.HandlerFunc {
 		}
 		if multipartFileUpload(r) {
 			if _, err := checkBrowserCSRFNonSameOrigin(c); err != nil {
-				closeUnreadHTTP1(c)
 				return err
 			}
 		}

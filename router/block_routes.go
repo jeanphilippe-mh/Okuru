@@ -22,7 +22,6 @@ func checkTusVersion(c *echo.Context) error {
 	v := c.Request().Header.Values("Tus-Resumable")
 	if len(v) != 1 || v[0] != controllers.TusVersion {
 		h.Set("Tus-Version", controllers.TusVersion)
-		closeUnreadHTTP1(c)
 		return echo.NewHTTPError(http.StatusPreconditionFailed, "Unsupported tus version")
 	}
 	return nil

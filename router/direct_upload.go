@@ -57,7 +57,6 @@ func directUploadGuard(next echo.HandlerFunc) echo.HandlerFunc {
 		c.Response().Header().Set(echo.HeaderCacheControl, "private, no-store")
 		c.Response().Header().Set("Referrer-Policy", "no-referrer")
 		reject := func(status int) error {
-			closeUnreadHTTP1(c)
 			return echo.NewHTTPError(status, http.StatusText(status))
 		}
 		if c.Path() == tusResource && (r.Method == http.MethodHead || r.Method == http.MethodPatch) {

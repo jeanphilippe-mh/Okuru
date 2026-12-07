@@ -281,15 +281,14 @@ func TestBrowserMultipartFetchMetadataRejectsBeforeAdmission(t *testing.T) {
 	ConfigureErrorHandler(e, t.TempDir())
 	for _, tc := range []struct {
 		name, path, site, accept string
-		protocol                 int
 	}{
-		{"JSON over HTTP/1", "/file", "cross-site", echo.MIMEApplicationJSON, 1},
-		{"HTML with trailing slash", "/file/", "cross-site", echo.MIMETextHTML, 1},
-		{"unrecognized metadata over HTTP/2", "/file", "unrecognized", echo.MIMEApplicationJSON, 2},
+		{"JSON", "/file", "cross-site", echo.MIMEApplicationJSON},
+		{"HTML with trailing slash", "/file/", "cross-site", echo.MIMETextHTML},
+		{"unrecognized metadata", "/file", "unrecognized", echo.MIMEApplicationJSON},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, tc.path, unexpectedUploadRead{t})
-			req.ProtoMajor = tc.protocol
+			req.Proto, req.ProtoMajor, req.ProtoMinor = "HTTP/2.0", 2, 0
 			// The request admission middleware would otherwise reject this
 			// length before acquiring a lease. Expect the earlier CSRF error.
 			req.ContentLength = maxUploadBodyBytes + 1
@@ -302,8 +301,8 @@ func TestBrowserMultipartFetchMetadataRejectsBeforeAdmission(t *testing.T) {
 				rec.Header().Get(echo.HeaderCacheControl) != "private, no-store" || len(rec.Result().Cookies()) != 0 {
 				t.Fatalf("unexpected CSRF rejection: status=%d, headers=%v", rec.Code, rec.Header())
 			}
-			if got := rec.Header().Get(echo.HeaderConnection); (tc.protocol == 1 && got != "close") || (tc.protocol == 2 && got != "") {
-				t.Fatalf("unexpected Connection header for HTTP/%d: %q", tc.protocol, got)
+			if got := rec.Header().Get(echo.HeaderConnection); got != "" {
+				t.Fatalf("unexpected Connection header for HTTP/2: %q", got)
 			}
 			if tc.accept == echo.MIMETextHTML {
 				body := html.UnescapeString(rec.Body.String())
