@@ -2,6 +2,17 @@
 
 These are reviewable templates, not an automatic deployment or a replacement for the complete current virtualhost. Preserve the existing certificate configuration, reverse-proxy TLS verification, security headers and upload limits. The nonce-based CSP requires the coordinated application and Apache migration in [csp-nonces.md](csp-nonces.md); do not retain the old enforced hash policy alongside it.
 
+## Proxy to the HTTP/2-only backend
+
+Okuru accepts only HTTP/2 over TLS 1.3 on its HTTPS listener. Apache must load `mod_ssl`, `mod_proxy` and `mod_proxy_http2` and use an `h2://` upstream. The frontend protocol list is independent: HTTP/1.1 clients can still reach Okuru through Apache when the public virtual host offers HTTP/1.1.
+
+```apache
+ProxyPass / h2://127.0.0.1:4443/
+ProxyPassReverse / https://127.0.0.1:4443/
+```
+
+These lines select the upstream protocol. Keep certificate checks enabled and use a backend hostname covered by the certificate when your Apache configuration verifies it against the upstream name. Apply the same hostname to both directives. Any monitor that connects to Okuru directly must also use HTTP/2. Use `/ping` for liveness and `/ready` for application readiness. The systemd supervisor already checks `/ping` over verified HTTP/2 and TLS 1.3.
+
 ## Capture and validate the active configuration
 
 ```sh
