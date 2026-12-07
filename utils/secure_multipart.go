@@ -78,6 +78,13 @@ func (r *secureMultipartReader) Close() error {
 }
 
 type secureMultipartContextKey struct{}
+type multipartStagingAdmissionKey struct{}
+
+// WithMultipartStagingAdmission installs a check before the first file can
+// create an encrypted staging directory or write any bytes to storage.
+func WithMultipartStagingAdmission(r *http.Request, admit func() error) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), multipartStagingAdmissionKey{}, admit))
+}
 
 type SecureMultipart struct {
 	Files          []*SecureMultipartFile
@@ -296,6 +303,11 @@ func parseSecureMultipart(r *http.Request, storageDir string, maxFileBytes int64
 		}
 		seenNames[key] = struct{}{}
 		if identity == nil {
+			if admit, _ := r.Context().Value(multipartStagingAdmissionKey{}).(func() error); admit != nil {
+				if err := admit(); err != nil {
+					return nil, err
+				}
+			}
 			identity, err = age.GenerateHybridIdentity()
 			if err != nil {
 				return nil, ErrSecureMultipart
