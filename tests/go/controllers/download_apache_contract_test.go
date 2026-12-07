@@ -87,6 +87,31 @@ func TestZIPContinuationThroughApache(t *testing.T) {
 	anonymous := *client
 	anonymous.Jar = nil
 
+	t.Run("public HTTP/1 client reaches the HTTP/2 origin", func(t *testing.T) {
+		protocols := new(http.Protocols)
+		protocols.SetHTTP1(true)
+		frontend := &http.Transport{
+			Protocols:       protocols,
+			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+		}
+		defer frontend.CloseIdleConnections()
+		publicClient := anonymous
+		publicClient.Transport = frontend
+		token, _, _ := createHTTPContractArchive(t)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, baseURL+"/file/"+token, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := publicClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || resp.ProtoMajor != 1 || resp.TLS == nil {
+			t.Fatalf("Expected a TLS HTTP/1 share preview, got %s %s", resp.Proto, resp.Status)
+		}
+	})
+
 	for _, scenario := range []string{"matching validator resumes", "stale validator restarts"} {
 		t.Run(scenario, func(t *testing.T) {
 			token, _, archive := createHTTPContractArchive(t)
