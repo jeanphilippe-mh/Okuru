@@ -217,7 +217,7 @@ func run(supervisedWorker bool) error {
 		IdleTimeout:       timeouts.idle,
 		MaxHeaderBytes:    32 << 10,
 		TLSConfig:         tlsConfig,
-		Handler:           protectHTTP1RequestBody(handler),
+		Handler:           handler,
 		BaseContext:       func(net.Listener) context.Context { return requests },
 	}
 
