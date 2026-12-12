@@ -22,24 +22,31 @@ Okuru packages files as ZIP archives and encrypts them at rest with **age**. It 
 
 * You can use **Debian 13** "Trixie" (https://www.debian.org/distrib/).
 * Redis package with **notify-keyspace-events KEA** set on redis.conf.
-* Golang (I've used latest **1.27.4** from arm64/linux with Go Modules)
+* **Go 1.27.5** or later, as specified in [go.mod](go.mod).
 
-## Installation & How to use it
+## Installation
 
-* wget https://go.dev/dl/go1.27.4.linux-arm64.tar.gz
-* tar -xvf go1.27.4.linux-arm64.tar.gz
-* mv go /usr/local
-* echo 'export PATH=$PATH:/usr/local/go/bin' >> ~/.bashrc
-* **git clone** the repository
-* cd Okuru
-* **go mod init** github.com/jeanphilippe-mh/Okuru
-* **go get** in the directory
+Follow the [Go installation instructions](https://go.dev/doc/install) for your platform. On Debian ARM64, download [go1.27.5.linux-arm64.tar.gz](https://go.dev/dl/go1.27.5.linux-arm64.tar.gz) and verify its SHA-256 checksum against the [official Go downloads](https://go.dev/dl/) before extracting it into a fresh Go directory.
 
-_To test :_
-* Drop the **cert.pem** and **key.pem** files in /Okuru directory. This is a mandatory to start HTTPS server.
+For a new checkout, build Okuru with the dependencies recorded in `go.mod` and `go.sum`.
+
+```sh
+go version
+git clone https://github.com/jeanphilippe-mh/Okuru.git
+cd Okuru
+go mod download
+go mod verify
+go build -mod=readonly -o Okuru .
+go version -m ./Okuru
+```
+
+After a Go upgrade, rebuild Okuru and restart the service with the new binary. See [security verification](docs/security-verification.md) for the checks to run before deployment.
+
+### Run locally
+
+* Place the TLS certificate chain in `cert.pem` and its private key in `key.pem` in the Okuru directory.
 * Copy `.env.dist` to `.env` and review the settings for your installation. When enabling short links or configuring absolute API links, set `OKURU_SHORTLINK_PUBLIC_ORIGIN` to the HTTPS origin that serves your Okuru instance.
-* Source it (``set -a && source .env && set +a`` for example on linux).
-* **go build** and run ./Okuru .
+* In Bash, load the settings with `set -a && source .env && set +a`, then run `./Okuru`.
 * The Okuru HTTPS listener requires HTTP/2 over TLS 1.3. Behind Apache, use an `h2://` upstream. The public virtual host can still serve HTTP/1.1. See [Apache deployment](docs/apache-deployment.md#proxy-to-the-http2-only-backend).
 
 ## Configuration
