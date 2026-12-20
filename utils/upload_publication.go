@@ -85,7 +85,10 @@ if state then return -1 end
 local it=redis.call('TYPE',idx).ok
 if it~='none' and it~='zset' then return -2 end
 if redis.call('EXISTS',file)~=0 or (pid~='' and redis.call('EXISTS',password)~=0) then return -2 end
-if pid~='' and redis.call('DBSIZE')+2>tonumber(maxkeys) then return -3 end
+local keyCount=1
+if pid~='' then keyCount=keyCount+1 end
+if it=='none' then keyCount=keyCount+1 end
+if redis.call('DBSIZE')>tonumber(maxkeys)-keyCount then return -3 end
 local t=redis.call('TIME')
 local now=t[1]*1000+math.floor(t[2]/1000)
 local expires=now+tonumber(ttl)*1000
@@ -113,28 +116,53 @@ local failure=applyUploadReady(session,idx,sid,result,now,expires)
 if failure then return rollback() end
 return 1`)
 
-func publicationRoot() (string, error) {
-	root, err := stagingRoot(FILEFOLDER)
+func openPublicationStorage() (*os.Root, *os.Root, error) {
+	path, err := stagingRoot(FILEFOLDER)
 	if err != nil {
-		return "", err
+		return nil, nil, err
 	}
-	disk, err := openRuntimeArchiveRoot(root)
+	disk, err := openRuntimeArchiveRoot(path)
 	if err != nil {
-		return "", err
+		return nil, nil, err
 	}
-	defer disk.Close()
-	path := filepath.Join(root, journalDirName)
 	if err := disk.Mkdir(journalDirName, 0700); err != nil && !os.IsExist(err) {
-		return "", err
+		return nil, nil, errors.Join(err, disk.Close())
 	}
-	info, err := disk.Lstat(journalDirName)
+	journal, err := openPublicationDirectory(disk, journalDirName)
 	if err != nil {
-		return "", err
+		return nil, nil, errors.Join(err, disk.Close())
+	}
+	return disk, journal, nil
+}
+
+func openPublicationDirectory(parent *os.Root, name string) (*os.Root, error) {
+	info, err := parent.Lstat(name)
+	if err != nil {
+		return nil, err
 	}
 	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return "", errors.New("invalid private publication directory")
+		return nil, errors.New("invalid private publication directory")
 	}
-	return path, nil
+	dir, err := parent.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	current, err := dir.Stat(".")
+	if err != nil {
+		return nil, errors.Join(err, dir.Close())
+	}
+	if !os.SameFile(info, current) || current.Mode().Perm()&0077 != 0 {
+		return nil, errors.Join(errors.New("invalid private publication directory"), dir.Close())
+	}
+	return dir, nil
+}
+
+func publicationRoot() (string, error) {
+	disk, journal, err := openPublicationStorage()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(disk.Name(), journalDirName), errors.Join(journal.Close(), disk.Close())
 }
 
 func removePublicationJournal(id string) error {
@@ -149,52 +177,40 @@ func removePublicationJournal(id string) error {
 	return root.RemoveAll(filepath.Join(journalDirName, id))
 }
 
-func syncPublicationDir(path string) error {
-	f, e := os.Open(path)
-	if e != nil {
-		return e
+func syncPublicationDir(root *os.Root) error {
+	f, err := root.Open(".")
+	if err != nil {
+		return err
 	}
 	return errors.Join(f.Sync(), f.Close())
 }
 
 func (p *UploadPublication) Save(ctx context.Context, bearer, archive string) (bool, error) {
-	root, err := publicationRoot()
-	if err != nil {
-		return false, err
-	}
 	if !canonicalArchiveID(p.FileID) || !canonicalArchiveID(p.Session) {
 		return false, errors.New("invalid publication identifier")
 	}
+	disk, journal, err := openPublicationStorage()
+	if err != nil {
+		return false, err
+	}
+	defer disk.Close()
+	defer journal.Close()
 	unlock, ok := lockPublicationJournal(p.FileID)
 	if !ok {
 		return false, uploadSessionError("busy")
 	}
 	defer unlock()
-	dir := filepath.Join(root, p.FileID)
-	if err := os.Mkdir(dir, 0700); err != nil {
+	if err := journal.Mkdir(p.FileID, 0700); err != nil {
 		return false, err
 	}
 	retained := false
 	defer func() {
 		if !retained {
-			_ = removePublicationJournal(p.FileID)
+			_ = journal.RemoveAll(p.FileID)
 		}
 	}()
-	if err = LinkPublishedArchive(archive, filepath.Join(dir, witnessName)); err != nil {
-		return false, err
-	}
-	f, err := os.OpenFile(filepath.Join(dir, "intent.tmp"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return false, err
-	}
-	encErr := json.NewEncoder(f).Encode(p)
-	if err = errors.Join(encErr, f.Sync(), f.Close()); err != nil {
-		return false, err
-	}
-	if err = os.Rename(filepath.Join(dir, "intent.tmp"), filepath.Join(dir, intentFileName)); err != nil {
-		return false, err
-	}
-	if err = errors.Join(syncPublicationDir(dir), syncPublicationDir(root)); err != nil {
+	dir := filepath.Join(disk.Name(), journalDirName, p.FileID)
+	if err = p.writeIntent(journal, dir, archive); err != nil {
 		return false, err
 	}
 	// A lost Redis reply has an unknown outcome. Preserve the journal from
@@ -204,6 +220,30 @@ func (p *UploadPublication) Save(ctx context.Context, bearer, archive string) (b
 		return true, err
 	}
 	return true, p.finish(ctx, dir)
+}
+
+func (p *UploadPublication) writeIntent(journal *os.Root, dir, archive string) (resultErr error) {
+	intentDir, err := openPublicationDirectory(journal, p.FileID)
+	if err != nil {
+		return err
+	}
+	// Close the child handle before finalization can remove the directory.
+	defer func() { resultErr = errors.Join(resultErr, intentDir.Close()) }()
+	if err := LinkPublishedArchive(archive, filepath.Join(dir, witnessName)); err != nil {
+		return err
+	}
+	f, err := intentDir.OpenFile("intent.tmp", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	encErr := json.NewEncoder(f).Encode(p)
+	if err := errors.Join(encErr, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	if err := intentDir.Rename("intent.tmp", intentFileName); err != nil {
+		return err
+	}
+	return errors.Join(syncPublicationDir(intentDir), syncPublicationDir(journal))
 }
 
 func (p *UploadPublication) finish(ctx context.Context, dir string) error {
@@ -286,10 +326,14 @@ func (p *UploadPublication) finish(ctx context.Context, dir string) error {
 			return errPublicationIsolated
 		}
 	}
-	if err = syncPublicationDir(FILEFOLDER); err != nil {
+	disk, err := openRuntimeArchiveRoot(FILEFOLDER)
+	if err != nil {
 		return err
 	}
-	maxKeys, err := redisSecretMaxKeys()
+	if err = errors.Join(syncPublicationDir(disk), disk.Close()); err != nil {
+		return err
+	}
+	maxKeys, err := redisShareCreationMaxKeys()
 	if err != nil {
 		return err
 	}
@@ -356,15 +400,20 @@ func removeOwnedPublication(id string) error {
 }
 
 func markPublicationCollision(id string) error {
-	root, err := publicationRoot()
+	if !canonicalArchiveID(id) {
+		return errors.New("invalid publication identifier")
+	}
+	disk, journal, err := openPublicationStorage()
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(filepath.Join(root, "collision-"+id), os.O_CREATE|os.O_WRONLY, 0600)
+	defer disk.Close()
+	defer journal.Close()
+	f, err := journal.OpenFile("collision-"+id, os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	return errors.Join(f.Sync(), f.Close(), syncPublicationDir(root))
+	return errors.Join(f.Sync(), f.Close(), syncPublicationDir(journal))
 }
 
 // The cleaner calls this after first observing the file, before removing it.

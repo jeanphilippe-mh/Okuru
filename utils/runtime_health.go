@@ -83,9 +83,13 @@ func (h *RuntimeHealth) recordRedis(at time.Time) {
 }
 
 // Run probes immediately and retries on a fixed cadence, with one outstanding
-// check at most. A lost Redis connection goes back to the normal pool lifecycle.
+// check at most. Keep one connection independent of request pool occupancy.
 func (h *RuntimeHealth) Run(ctx context.Context) {
-	h.run(ctx, healthProbeInterval, healthProbeTimeout, probeApplicationRedis)
+	pool := newRedisHealthPool()
+	defer pool.Close()
+	h.run(ctx, healthProbeInterval, healthProbeTimeout, func(ctx context.Context) bool {
+		return probeApplicationRedis(ctx, pool)
+	})
 }
 
 func (h *RuntimeHealth) run(ctx context.Context, interval, timeout time.Duration, probe func(context.Context) bool) {
@@ -127,8 +131,18 @@ func (h *RuntimeHealth) run(ctx context.Context, interval, timeout time.Duration
 	}
 }
 
-func probeApplicationRedis(ctx context.Context) bool {
-	conn, err := NewPool().GetContext(ctx)
+func newRedisHealthPool() *redis.Pool {
+	config := currentRedisPoolConfig(REDIS_DB)
+	return &redis.Pool{
+		MaxIdle: 1, MaxActive: 1, MaxConnLifetime: time.Hour,
+		DialContext: func(ctx context.Context) (redis.Conn, error) {
+			return config.dial(ctx, healthProbeTimeout, healthProbeTimeout)
+		},
+	}
+}
+
+func probeApplicationRedis(ctx context.Context, pool *redis.Pool) bool {
+	conn, err := pool.GetContext(ctx)
 	if err != nil {
 		return false
 	}

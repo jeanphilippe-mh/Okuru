@@ -463,3 +463,47 @@ func TestCompletedBodyClearsItsReadDeadline(t *testing.T) {
 		t.Fatalf("finished body retained a deadline: status=%d deadlines=%v", rec.Code, rec.readDeadlines)
 	}
 }
+func TestUploadWorkUsesLocalAdmissionBeforeRedis(t *testing.T) {
+	for _, path := range []string{preparedFilePath, "/api/v2/uploads/session/files/0", "/api/v2/uploads/session/complete"} {
+		t.Run(path, func(t *testing.T) {
+			e := echo.New()
+			calls := 0
+			e.Use(requestLimitsWithUploadLease(time.Minute, time.Hour, time.Hour, func(*http.Request, time.Duration) (func(), error) {
+				calls++
+				return func() {}, nil
+			}, nil))
+			handler := func(c *echo.Context) error { return c.NoContent(http.StatusNoContent) }
+			e.POST(preparedFilePath, handler)
+			e.PATCH(tusResource, handler)
+			e.POST(uploadCompletePath, handler)
+			request := func() *httptest.ResponseRecorder {
+				var r *http.Request
+				switch path {
+				case preparedFilePath:
+					r = httptest.NewRequest(http.MethodPost, path, strings.NewReader("multipart bytes"))
+					r.Header.Set(echo.HeaderContentType, "multipart/form-data; boundary=b")
+				case "/api/v2/uploads/session/files/0":
+					r = httptest.NewRequest(http.MethodPatch, path, strings.NewReader("fragment bytes"))
+				default:
+					r = httptest.NewRequest(http.MethodPost, path, nil)
+				}
+				rec := httptest.NewRecorder()
+				e.ServeHTTP(rec, r)
+				return rec
+			}
+			for range cap(uploadSlots) {
+				uploadSlots <- struct{}{}
+			}
+			rec := request()
+			for range cap(uploadSlots) {
+				<-uploadSlots
+			}
+			if rec.Code != http.StatusServiceUnavailable || calls != 0 {
+				t.Fatalf("Busy upload performed Redis admission: status=%d calls=%d", rec.Code, calls)
+			}
+			if rec := request(); rec.Code != http.StatusNoContent || calls != 1 {
+				t.Fatalf("Upload did not obtain a lease: status=%d calls=%d", rec.Code, calls)
+			}
+		})
+	}
+}

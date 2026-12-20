@@ -2,16 +2,17 @@ package utils
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"time"
 
 	"filippo.io/age"
 )
+
+const minUploadPartBytes = 256 << 10
 
 // Bind each ciphertext to its position. A misplaced, otherwise authentic age
 // file cannot substitute data at another offset or in another manifest entry.
@@ -63,7 +64,7 @@ func getUploadParts(s *UploadSession) (*uploadPartSet, error) {
 		return nil, uploadSessionError("unavailable")
 	}
 	set := localPartSet(s.ID)
-	if set != nil && set.generation != generation {
+	if set != nil && (set.generation != generation || set.root == nil) {
 		return nil, uploadSessionError("unavailable")
 	}
 	return set, nil
@@ -104,15 +105,22 @@ func AppendUploadPart(ctx context.Context, s *UploadSession, bearer string, inde
 	if body == nil {
 		return pos, uploadSessionError("invalid_request")
 	}
-	// Probe one byte first so empty PATCHes are inexpensive and cannot consume
-	// the bounded journal or leave a staging file.
-	var first [1]byte
-	n, err := io.ReadFull(body, first[:])
+	// Require useful progress before reserving disk space and syncing a part.
+	// The final fragment may be shorter, and an empty PATCH stays a no-op.
+	minimum := min(minUploadPartBytes, limit)
+	if declared > 0 && declared < minimum {
+		return pos, uploadSessionError("chunk_too_small")
+	}
+	first := make([]byte, max(1, minimum))
+	n, err := io.ReadFull(body, first)
 	if n == 0 && errors.Is(err, io.EOF) {
 		if declared > 0 {
 			return pos, uploadSessionError("invalid_request")
 		}
 		return pos, nil
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return pos, uploadSessionError("chunk_too_small")
 	}
 	if err != nil {
 		return pos, uploadReadError(err)
@@ -145,11 +153,12 @@ func AppendUploadPart(ctx context.Context, s *UploadSession, bearer string, inde
 			return pos, err
 		}
 	}
-	tmp, err := os.CreateTemp(set.dir, ".receiving-")
+	tmpName := ".receiving-" + rand.Text()
+	tmp, err := set.root.OpenFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return pos, ErrStorageCapacity
 	}
-	defer os.Remove(tmp.Name())
+	defer set.root.Remove(tmpName)
 	sealed, err := age.Encrypt(tmp, set.identity.Recipient())
 	if err != nil {
 		_ = tmp.Close()
@@ -159,9 +168,9 @@ func AppendUploadPart(ctx context.Context, s *UploadSession, bearer string, inde
 	header := p.header()
 	_, err = sealed.Write(header[:])
 	if err == nil {
-		_, err = sealed.Write(first[:])
+		_, err = sealed.Write(first)
 	}
-	observed := int64(1)
+	observed := int64(n)
 	if err == nil {
 		var buf [32 << 10]byte
 		nextTouch := time.Now().Add(time.Minute)
@@ -213,12 +222,13 @@ func AppendUploadPart(ctx context.Context, s *UploadSession, bearer string, inde
 		return pos, err
 	}
 	p.end = pos + observed
-	p.path = filepath.Join(set.dir, fmt.Sprintf("%d-%d.age", index, pos))
-	if err = os.Link(tmp.Name(), p.path); err != nil {
+	// Ordering is authenticated inside the ciphertext, not encoded in disk paths.
+	p.name = rand.Text() + ".age"
+	if err = set.root.Link(tmpName, p.name); err != nil {
 		return pos, ErrStorageCapacity
 	}
-	if err = syncPublicationDir(set.dir); err != nil {
-		_ = os.Remove(p.path)
+	if err = syncPublicationDir(set.root); err != nil {
+		_ = set.root.Remove(p.name)
 		return pos, ErrStorageCapacity
 	}
 	set.pending = &p
@@ -226,7 +236,7 @@ func AppendUploadPart(ctx context.Context, s *UploadSession, bearer string, inde
 		// These own-session rejections are definitive. A connection error may
 		// have followed the commit; reconciliation must retain its witness.
 		if _, code := UploadSessionHTTPError(err); code == "part_limit" || code == "busy" || code == "expired" || code == "aborted" || code == "interrupted" {
-			if removeErr := os.Remove(p.path); removeErr == nil {
+			if removeErr := set.root.Remove(p.name); removeErr == nil {
 				set.pending = nil
 			}
 		}

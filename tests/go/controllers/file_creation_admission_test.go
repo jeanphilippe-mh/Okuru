@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	u "github.com/jeanphilippe-mh/Okuru/utils"
@@ -22,16 +22,13 @@ func TestFileCreationLimitRejectsWithoutPublishingArchive(t *testing.T) {
 	u.REDIS_PREFIX += uuid.NewString() + "_"
 	prefix := u.REDIS_PREFIX + "admission_file_create_"
 	digest := sha256.Sum256([]byte("192.0.2.1"))
+	key := prefix + hex.EncodeToString(digest[:])
 	t.Cleanup(func() {
-		_, _ = conn.Do("DEL", prefix+"global", prefix+hex.EncodeToString(digest[:]))
+		_, _ = conn.Do("DEL", prefix+"global_v2", key)
 	})
 	t.Setenv("OKURU_TRUSTED_PROXY_CIDRS", "")
-	for i := 0; i < 20; i++ {
-		req := httptest.NewRequest(http.MethodPost, "/file", nil)
-		allowed, err := u.AllowClientAction(req, "file_create", 20, 100, 24*time.Hour)
-		if err != nil || !allowed {
-			t.Fatalf("seed creation budget %d: allowed=%v err=%v", i, allowed, err)
-		}
+	if _, err := conn.Do("SET", key, 20, "EX", 60); err != nil {
+		t.Fatal(err)
 	}
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
@@ -58,7 +55,8 @@ func TestFileCreationLimitRejectsWithoutPublishingArchive(t *testing.T) {
 	if err := AddFile(e.NewContext(req, rec)); err != nil {
 		t.Fatal(err)
 	}
-	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "86400" {
+	retry, err := strconv.Atoi(rec.Header().Get("Retry-After"))
+	if rec.Code != http.StatusTooManyRequests || err != nil || retry < 55 || retry > 60 {
 		t.Fatalf("status=%d retry=%q", rec.Code, rec.Header().Get("Retry-After"))
 	}
 	entries, err := os.ReadDir(u.FILEFOLDER)

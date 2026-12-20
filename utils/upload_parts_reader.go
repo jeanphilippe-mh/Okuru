@@ -32,9 +32,12 @@ func UploadPartSources(ctx context.Context, s *UploadSession, bearer string) ([]
 		var end int64
 		var parts []uploadPart
 		var identity *age.HybridIdentity
+		var root *os.Root
+		var guard *StoragePathGuard
 		if set != nil {
 			parts = set.files[index]
 			identity = set.identity
+			root, guard = set.root, set.guard
 		}
 		for _, p := range parts {
 			if p.start != end || p.end <= p.start || p.index != index {
@@ -46,7 +49,7 @@ func UploadPartSources(ctx context.Context, s *UploadSession, bearer string) ([]
 			return nil, uploadSessionError("not_ready")
 		}
 		sources = append(sources, UploadArchiveSource{Filename: spec.Name, Size: spec.Size, Open: func() (io.ReadCloser, error) {
-			return &uploadPartsReader{ctx: ctx, identity: identity, parts: parts}, nil
+			return &uploadPartsReader{ctx: ctx, identity: identity, parts: parts, root: root, guard: guard}, nil
 		}})
 	}
 	return sources, nil
@@ -54,6 +57,8 @@ func UploadPartSources(ctx context.Context, s *UploadSession, bearer string) ([]
 
 type uploadPartsReader struct {
 	ctx      context.Context
+	root     *os.Root
+	guard    *StoragePathGuard
 	identity *age.HybridIdentity
 	parts    []uploadPart
 	file     *os.File
@@ -68,7 +73,7 @@ func (r *uploadPartsReader) open() error {
 	}
 	p := r.parts[0]
 	r.parts = r.parts[1:]
-	f, err := OpenStorageArchive(p.path)
+	f, err := openStagedUploadPart(r.root, r.guard, p.name)
 	if err != nil {
 		return err
 	}

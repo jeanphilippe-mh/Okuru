@@ -12,9 +12,14 @@ import (
 	"time"
 )
 
+const (
+	maxSupervisorLogBytes = 64 << 20
+	supervisorLogRetry    = 30 * time.Second
+)
+
 // RunLogSupervisor starts an Okuru worker and copies its stdout and stderr to
-// both journal and the existing log file. It forwards stop signals and waits
-// for both streams to drain before returning the worker's exit status.
+// both journal and the existing, size-bounded log file. It forwards stop
+// signals and drains both streams before returning the worker's exit status.
 //
 // The file is opened without O_CREATE: service initialization creates it with
 // the intended ownership and mode, and a missing file must not be overlooked.
@@ -34,7 +39,7 @@ func RunLogSupervisor(executable string, args []string, logPath string, journal 
 	signals := make(chan os.Signal, 8)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(signals)
-	code, runErr := runLogSupervisor(executable, args, file, journal, signals)
+	code, runErr := runLogSupervisor(executable, args, boundedSupervisorLog{file: file, limit: maxSupervisorLogBytes}, journal, signals)
 	closeErr := file.Close()
 	if closeErr != nil {
 		code = 1
@@ -43,6 +48,39 @@ func RunLogSupervisor(executable string, args []string, logPath string, journal 
 		return code, errors.Join(runErr, failure)
 	}
 	return code, runErr
+}
+
+type boundedSupervisorLog struct {
+	file  *os.File
+	limit int64
+}
+
+func (log boundedSupervisorLog) Write(record []byte) (int, error) {
+	size := int64(len(record))
+	if size > log.limit {
+		return 0, io.ErrShortWrite
+	}
+	info, err := log.file.Stat()
+	if err != nil {
+		return 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return 0, os.ErrInvalid
+	}
+	previousSize := info.Size()
+	if previousSize > log.limit-size {
+		// Keep the inode for existing readers. The journal retains the history.
+		if err := log.file.Truncate(0); err != nil {
+			return 0, err
+		}
+		previousSize = 0
+	}
+	written, err := log.file.Write(record)
+	if err != nil && written != 0 {
+		// Avoid attaching the first recovered record to a partial line.
+		return written, errors.Join(err, log.file.Truncate(previousSize))
+	}
+	return written, err
 }
 
 type supervisorResult struct {
@@ -159,15 +197,15 @@ func notifySupervisorFailure(failures chan<- error, err error) {
 	}
 }
 
-// supervisorSink serializes complete records to both destinations. Once a
-// destination fails, it reports the error once and continues draining to the
-// other destination while the worker terminates, rather than blocking its pipe.
+// supervisorSink serializes complete records to both destinations. Disk
+// pressure on the file leaves the journal active while file writes back off.
 type supervisorSink struct {
 	mu         sync.Mutex
 	file       io.Writer
 	journal    io.Writer
 	failures   chan<- error
 	fileFailed bool
+	fileRetry  time.Time
 	logFailed  bool
 	colorFile  bool
 }
@@ -175,12 +213,25 @@ type supervisorSink struct {
 func (s *supervisorSink) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.fileFailed {
+	if !s.fileFailed && (s.fileRetry.IsZero() || !time.Now().Before(s.fileRetry)) {
 		fileRecord := p
 		if s.colorFile {
 			fileRecord = colorLogPrefix(p)
 		}
-		if err := writeProcessOutput(s.file, fileRecord); err != nil {
+		err := writeProcessOutput(s.file, fileRecord)
+		switch {
+		case err == nil:
+			s.fileRetry = time.Time{}
+		case errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EDQUOT):
+			if s.fileRetry.IsZero() && !s.logFailed {
+				failure := newSupervisorFailure("write_log", err)
+				if alertErr := writeLoggingAlert(s.journal, failure, "logging.file_sink_degraded", "Log file at capacity. Using the journal while file writes back off."); alertErr != nil {
+					s.logFailed = true
+					notifySupervisorFailure(s.failures, newSupervisorFailure("write_journal", alertErr))
+				}
+			}
+			s.fileRetry = time.Now().Add(supervisorLogRetry)
+		default:
 			s.fileFailed = true
 			notifySupervisorFailure(s.failures, newSupervisorFailure("write_log", err))
 		}
@@ -233,11 +284,15 @@ func LogSupervisorFailureFields(err error) (operation, reasonClass string) {
 }
 
 func writeSupervisorAlert(output io.Writer, err error) error {
+	return writeLoggingAlert(output, err, "logging.supervisor_failure", "Logging supervision failed")
+}
+
+func writeLoggingAlert(output io.Writer, err error, event, message string) error {
 	operation, reason := LogSupervisorFailureFields(err)
 	fields := map[string]string{
-		"event":        "logging.supervisor_failure",
+		"event":        event,
 		"level":        "error",
-		"msg":          "Logging supervision failed",
+		"msg":          message,
 		"operation":    operation,
 		"reason_class": reason,
 		"time":         time.Now().UTC().Format(time.RFC3339Nano),

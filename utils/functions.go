@@ -197,7 +197,7 @@ func SetPassword(password string, ttl, views int, deletable bool) (string, *echo
 	if err := ValidateSecretLength(password); err != nil {
 		return "", echo.NewHTTPError(http.StatusRequestEntityTooLarge, http.StatusText(http.StatusRequestEntityTooLarge))
 	}
-	maxKeys, err := redisSecretMaxKeys()
+	maxKeys, err := redisShareCreationMaxKeys()
 	if err != nil {
 		log.Error("Invalid secret creation capacity configuration")
 		return "", echo.NewHTTPError(http.StatusServiceUnavailable, "Secret storage is temporarily unavailable")
@@ -451,6 +451,10 @@ func SetFile(password string, ttl, views int, deletable, provided bool, provided
 		}
 		return "", echo.NewHTTPError(http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError))
 	}
+	maxKeys, err := redisShareCreationMaxKeys()
+	if err != nil {
+		return "", echo.NewHTTPError(http.StatusServiceUnavailable, "File storage is temporarily unavailable")
+	}
 	pool := NewPool()
 	c := pool.Get()
 	defer c.Close()
@@ -465,7 +469,7 @@ func SetFile(password string, ttl, views int, deletable, provided bool, provided
 		return "", echo.NewHTTPError(http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError))
 	}
 
-	err = createExpiringHash(c, REDIS_PREFIX+"file_"+storageKey.String(), ttl,
+	err = createExpiringHashWithKeyLimit(c, REDIS_PREFIX+"file_"+storageKey.String(), ttl, maxKeys,
 		"token", encryptedPassword,
 		"views", views,
 		"views_count", 0,
@@ -475,6 +479,9 @@ func SetFile(password string, ttl, views int, deletable, provided bool, provided
 		"archive_format", format)
 
 	if err != nil {
+		if errors.Is(err, ErrRedisSecretCapacity) {
+			return "", echo.NewHTTPError(http.StatusServiceUnavailable, "File storage is temporarily unavailable")
+		}
 		log.Error("Could not create expiring file metadata")
 		return "", echo.NewHTTPError(http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError))
 	}

@@ -60,7 +60,7 @@ func TestInvalidBearerKeyCannotReserveOffline(t *testing.T) {
 
 func TestCreateExpiringHashRejectsInvalidTTLWithoutWriting(t *testing.T) {
 	c := &tokenOnlyConn{}
-	if err := createExpiringHash(c, "test-key", 0, "token", "test"); err == nil {
+	if err := createExpiringHashWithKeyLimit(c, "test-key", 0, defaultRedisSecretMaxKeys, "token", "test"); err == nil {
 		t.Fatal("zero TTL was accepted")
 	}
 	if c.mutations != 0 {
@@ -236,6 +236,9 @@ func TestRedisSecretCapacityKeepsLegacyLinksReadable(t *testing.T) {
 	if _, httpErr := SetPassword("new-secret", 60, 1, false); httpErr == nil || httpErr.Code != 503 {
 		t.Fatalf("full database did not reject new secret: %v", httpErr)
 	}
+	if _, httpErr := SetFile(archiveTestIdentity(t), 60, 1, false, false, "", ArchiveFormatAgeHybrid); httpErr == nil || httpErr.Code != 503 {
+		t.Fatalf("Full database did not reject new file metadata: %v", httpErr)
+	}
 	p := &models.Password{PasswordKey: id + TOKEN_SEPARATOR + key}
 	if httpErr := RetrievePassword(p); httpErr != nil || p.Password != "legacy-secret" {
 		t.Fatalf("legacy link stopped working at capacity: value=%q err=%v", p.Password, httpErr)
@@ -263,13 +266,13 @@ func TestCreateExpiringHashSetsTTLAndRejectsCollision(t *testing.T) {
 	}
 	key := "okuru_test_create_" + time.Now().Format("150405.000000000")
 	defer func() { c.Do("DEL", key); c.Close() }()
-	if err := createExpiringHash(c, key, 60, "token", "first", "views", 1); err != nil {
+	if err := createExpiringHashWithKeyLimit(c, key, 60, defaultRedisSecretMaxKeys, "token", "first", "views", 1); err != nil {
 		t.Fatal(err)
 	}
 	if ttl, err := redis.Int(c.Do("TTL", key)); err != nil || ttl <= 0 || ttl > 60 {
 		t.Fatalf("missing or invalid expiry: %d, %v", ttl, err)
 	}
-	if err := createExpiringHash(c, key, 60, "token", "replacement", "views", 1); err == nil {
+	if err := createExpiringHashWithKeyLimit(c, key, 60, defaultRedisSecretMaxKeys, "token", "replacement", "views", 1); err == nil {
 		t.Fatal("existing record was overwritten")
 	}
 	if token, err := redis.String(c.Do("HGET", key, "token")); err != nil || token != "first" {
@@ -300,7 +303,7 @@ func TestCreateExpiringHashFailsClosedWhenRequiredCommandDenied(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer c.Close()
-			if err := createExpiringHash(c, key, 60, "token", "test", "views", 1); err == nil {
+			if err := createExpiringHashWithKeyLimit(c, key, 60, defaultRedisSecretMaxKeys, "token", "test", "views", 1); err == nil {
 				t.Fatalf("write succeeded when %s was forbidden", denied)
 			}
 			if exists, err := redis.Int(admin.Do("EXISTS", key)); err != nil || exists != 0 {
