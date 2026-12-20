@@ -1,6 +1,6 @@
 # Upload admission
 
-Okuru admits at most four concurrent multipart uploads across processes using the same Redis database and prefix. Public client addresses have one slot each; a shared or private peer, including a loopback Apache reverse proxy, shares the global four-slot limit. By default forwarded client-address headers are not trusted. A busy upload receives HTTP 429; an unavailable admission store fails closed with HTTP 503.
+Okuru admits at most four concurrent multipart uploads, tus PATCH requests and tus finalizations across processes using the same Redis database and prefix. Idle preparation records have a separate Redis budget and do not hold these slots. Public client addresses have one slot each. A shared or private peer, including a loopback Apache reverse proxy, shares the global four-slot limit. By default forwarded client-address headers are not trusted. A busy distributed lease receives HTTP 429. Local saturation or unavailable admission returns HTTP 503.
 
 Each upload must maintain an average of at least 32 KiB/s after a 30-second grace period, in addition to the existing idle and absolute timeouts. The rate is measured as the application reads the request body. If Apache or ModSecurity buffers a request before forwarding it, this limit does not protect those upstream components; they need their own limits.
 

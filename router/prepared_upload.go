@@ -2,13 +2,14 @@ package router
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
 	"github.com/jeanphilippe-mh/Okuru/controllers"
 	"github.com/jeanphilippe-mh/Okuru/utils"
 	"github.com/labstack/echo/v5"
-	"io"
-	"mime"
-	"strings"
-	"time"
 )
 
 const preparedFilePath = "/api/v2/files"
@@ -45,14 +46,20 @@ func (b *uploadCounter) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Authenticate before admission, before any form extraction and before consuming files.
+// Authenticate after request admission and before form extraction or body reads.
+func preparedMultipartGuard(next echo.HandlerFunc) echo.HandlerFunc {
+	return func(c *echo.Context) error {
+		r := c.Request()
+		if r.Method == http.MethodPost && r.URL.Path == preparedFilePath {
+			return receivePreparedMultipart(c, next)
+		}
+		return next(c)
+	}
+}
+
 func receivePreparedMultipart(c *echo.Context, next echo.HandlerFunc) error {
 	r := c.Request()
 	id, bearer := r.Header.Get("Upload-Id"), utils.UploadBearer(r)
-	media, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || media != "multipart/form-data" || params["boundary"] == "" {
-		return echo.ErrUnsupportedMediaType
-	}
 	session, err := utils.AuthorizeUploadSession(r.Context(), id, bearer, false)
 	if err != nil {
 		return controllers.UploadSessionErrorResponse(c, err)

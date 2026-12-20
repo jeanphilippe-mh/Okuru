@@ -6,9 +6,9 @@ import (
 	"strconv"
 )
 
-// ErrRedisSecretCapacity means secret creation was refused before a new key
+// ErrRedisSecretCapacity means record creation was refused before a new key
 // was written. The budget includes every key in the selected Redis database.
-var ErrRedisSecretCapacity = errors.New("Redis secret creation capacity exhausted")
+var ErrRedisSecretCapacity = errors.New("Redis record creation capacity unavailable")
 
 const (
 	defaultRedisSecretMaxKeys int64 = 2048
@@ -28,4 +28,10 @@ func redisSecretMaxKeys() (int64, error) {
 		return 0, errors.New("Invalid Redis secret creation key limit")
 	}
 	return value, nil
+}
+
+// New shares and prepared uploads leave room for sessions of existing shares.
+func redisShareCreationMaxKeys() (int64, error) {
+	maxKeys, err := redisSecretMaxKeys()
+	return maxKeys - min(maxKeys/8, 128), err
 }

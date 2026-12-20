@@ -16,15 +16,15 @@ import (
 	"time"
 
 	"github.com/fernet/fernet-go"
+	"github.com/google/uuid"
 	. "github.com/jeanphilippe-mh/Okuru/models"
 	. "github.com/jeanphilippe-mh/Okuru/utils"
 	"github.com/labstack/echo/v5"
 	log "github.com/sirupsen/logrus"
 )
 
-// Use only letters, digits, hyphens and underscores in cookie paths. Some
-// native clients serialize the share token's separator or padding differently.
-func downloadSharePath(token string) string {
+// Reconstruct the path used by ZIP sessions issued before opaque URLs.
+func legacyDownloadSharePath(token string) string {
 	id, key, err := ParseToken(token)
 	if err != nil || len(key) > hex.EncodedLen(len(fernet.Key{})) {
 		return ""
@@ -45,17 +45,24 @@ func downloadShareToken(segment string) string {
 		return ""
 	}
 	token := segment[len("dl-"):uuidEnd] + TOKEN_SEPARATOR + segment[uuidEnd+1:] + "="
-	if downloadSharePath(token) != "/file/"+segment {
+	if legacyDownloadSharePath(token) != "/file/"+segment {
 		return ""
 	}
 	return token
 }
 
 func downloadSessionPath(token, selector string) string {
-	return downloadSharePath(token) + "/download/" + selector
+	id, _, err := ParseToken(token)
+	if err != nil {
+		return ""
+	}
+	return "/file/dl-" + id + "/download/" + selector
 }
 
 func downloadSessionCookiePrefix(token string) (string, error) {
+	if id, err := uuid.Parse(token); err == nil && id.String() == token {
+		return "__Secure-okuru-dl-" + token + "-", nil
+	}
 	id, _, err := ParseToken(token)
 	if err != nil {
 		return "", errors.New("Invalid file link")
@@ -447,16 +454,31 @@ func DownloadSessionFile(c *echo.Context) error {
 	c.Response().Header().Set("Cache-Control", "private, no-store")
 	c.Response().Header().Set("Referrer-Policy", "no-referrer")
 	token := c.Param("file_key")
-	if c.Param("session_id") != "" {
-		c.Response().Header().Set(DownloadRequestIDHeader, AuditRequestID(c))
-		token = downloadShareToken(token)
-	}
-	name, err := archiveNameFromToken(token)
-	if err != nil {
-		return c.NoContent(http.StatusNotFound)
-	}
-	value := c.Request().Header.Get("Range")
 	dedicated := c.Param("session_id") != ""
+	scoped := false
+	if dedicated {
+		c.Response().Header().Set(DownloadRequestIDHeader, AuditRequestID(c))
+		if candidate, found := strings.CutPrefix(token, "dl-"); found {
+			id, err := uuid.Parse(candidate)
+			scoped = err == nil && id.String() == candidate
+			if scoped {
+				token = candidate
+			}
+		}
+		if !scoped {
+			token = downloadShareToken(token)
+		}
+	}
+	shareID := token
+	if !scoped {
+		var err error
+		shareID, _, err = ParseToken(token)
+		if err != nil {
+			return c.NoContent(http.StatusNotFound)
+		}
+	}
+	name := shareID + ".zip"
+	value := c.Request().Header.Get("Range")
 	full := dedicated && value == ""
 	var rangeErr error
 	if !full {
@@ -506,7 +528,6 @@ func DownloadSessionFile(c *echo.Context) error {
 	defer guard.Close()
 	var releaseKDF func()
 	if preview.ArchiveFormat == ArchiveFormatAgeUserPassword {
-		shareID, _, _ := ParseToken(token) // archiveNameFromToken already validated it.
 		reserved, release, reserveErr := reserveAdmittedArchiveKDF(c, shareID, true)
 		if reserveErr != nil {
 			return reserveErr

@@ -21,6 +21,7 @@ type FileDownloadClaim struct {
 	fileKey string
 	field   string
 	token   []byte
+	maxKeys int64
 }
 
 // A tracked view and its pending marker are committed by one HSET. The
@@ -66,6 +67,11 @@ func ClaimFileDownload(f *models.File) (*FileDownloadClaim, *echo.HTTPError) {
 	if err != nil {
 		return nil, echo.NewHTTPError(http.StatusNotFound, http.StatusText(http.StatusNotFound))
 	}
+	maxKeys, err := redisSecretMaxKeys()
+	if err != nil {
+		return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "Download session storage is temporarily unavailable")
+	}
+	claim.maxKeys = maxKeys
 	claim.token = token
 	reply, err := redis.Values(claimFileDownloadScript.Do(c, claim.fileKey, token, claim.field))
 	if err != nil {

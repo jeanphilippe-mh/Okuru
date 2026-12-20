@@ -89,12 +89,15 @@ func directUploadGuard(next echo.HandlerFunc) echo.HandlerFunc {
 			if err := checkPatchAdmission(c); err != nil {
 				return err
 			}
-			if resp, e := echo.UnwrapResponse(c.Response()); e != nil || resp.Committed {
-				return nil
+		}
+		if r.Method == http.MethodPost && r.URL.Path == preparedFilePath {
+			boundary, multipartUpload := multipartFileBoundary(r)
+			if !multipartUpload || boundary == "" {
+				return reject(http.StatusUnsupportedMediaType)
 			}
 		}
-		if r.URL.Path == preparedFilePath && r.Method == http.MethodPost {
-			return receivePreparedMultipart(c, next)
+		if r.Method == http.MethodPost && c.Path() == uploadCompletePath && r.ContentLength > 0 {
+			return echo.NewHTTPError(http.StatusBadRequest, "Upload completion does not accept a request body")
 		}
 		if r.URL.Path != directFilePath {
 			return next(c)

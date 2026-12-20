@@ -13,6 +13,8 @@ ProxyPassReverse / https://127.0.0.1:4443/
 
 These lines select the upstream protocol. Keep certificate checks enabled and use a backend hostname covered by the certificate when your Apache configuration verifies it against the upstream name. Apply the same hostname to both directives. Any monitor that connects to Okuru directly must also use HTTP/2. Use `/ping` for liveness and `/ready` for application readiness. The systemd supervisor already checks `/ping` over verified HTTP/2 and TLS 1.3.
 
+For a proxy-only deployment, restrict TCP access to the Okuru port to loopback or the authorized proxy and monitoring hosts in the host firewall or network policy. Verify the restriction for both IPv4 and IPv6. The application's HTTPS listener can accept direct connections, which would bypass Apache's request controls.
+
 ## Capture and validate the active configuration
 
 ```sh

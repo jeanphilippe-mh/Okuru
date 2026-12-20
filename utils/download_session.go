@@ -14,6 +14,7 @@ import (
 
 	"github.com/fernet/fernet-go"
 	"github.com/gomodule/redigo/redis"
+	"github.com/google/uuid"
 	"github.com/jeanphilippe-mh/Okuru/models"
 	"github.com/labstack/echo/v5"
 )
@@ -50,6 +51,8 @@ if ttl < 1001 or redis.call('HGET', KEYS[1], 'token') ~= ARGV[1] then return 0 e
 if redis.call('EXISTS', KEYS[2]) ~= 0 then return 0 end
 local index = redis.call('HGET', KEYS[1], 'download_sessions') or ''
 if string.len(index) >= 6500 then return redis.error_reply('session limit reached') end
+local count = redis.pcall('DBSIZE')
+if type(count) ~= 'number' or count >= tonumber(ARGV[6]) then return -1 end
 -- Bound new continuations independently of their requested duration, and
 -- never allow a session to outlive the parent share.
 local duration = math.min(ttl - 1, tonumber(ARGV[3]) * 1000)
@@ -79,6 +82,7 @@ if redis.call('TTL', KEYS[2]) < 0 then return nil end
 local version = redis.call('HGET', KEYS[2], 'session_version')
 if version ~= '2' and version ~= '3' then return nil end
 if ARGV[3] ~= '' and ARGV[3] ~= version then return nil end
+if ARGV[7] == '1' and redis.call('HGET', KEYS[2], 'parent_token') ~= ARGV[1] then return nil end
 local secret = redis.call('HGET', KEYS[2], 'secret')
 local count = tonumber(redis.call('HGET', KEYS[2], 'requests'))
 local used = tonumber(redis.call('HGET', KEYS[2], 'used'))
@@ -177,6 +181,7 @@ local ttl = redis.call('TTL', KEYS[1])
 if ttl < 0 or redis.call('HGET', KEYS[1], 'token') ~= ARGV[1] then return nil end
 local version = redis.call('HGET', KEYS[2], 'session_version')
 if redis.call('TTL', KEYS[2]) < 0 or (version ~= '2' and version ~= '3') then return nil end
+if ARGV[4] == '1' and redis.call('HGET', KEYS[2], 'parent_token') ~= ARGV[1] then return nil end
 local secret = redis.call('HGET', KEYS[2], 'secret')
 local count = tonumber(redis.call('HGET', KEYS[2], 'requests'))
 local used = tonumber(redis.call('HGET', KEYS[2], 'used'))
@@ -376,6 +381,10 @@ func CreateDownloadSession(f *models.File, secret string, size int64) (string, i
 	if err != nil {
 		return "", 0, err
 	}
+	maxKeys, err := redisSecretMaxKeys()
+	if err != nil {
+		return "", 0, err
+	}
 	var key fernet.Key
 	if err := key.Generate(); err != nil {
 		return "", 0, errors.New("Cannot create download session")
@@ -387,7 +396,10 @@ func CreateDownloadSession(f *models.File, secret string, size int64) (string, i
 	cookie := key.Encode()
 	c := NewPool().Get()
 	defer c.Close()
-	duration, err := redis.Int(createDownloadSessionScript.Do(c, REDIS_PREFIX+"file_"+id, downloadSessionKey(id, cookie), f.Token, ciphertext, min(absolute, resume), size, downloadSessionDigest(cookie)))
+	duration, err := redis.Int(createDownloadSessionScript.Do(c, REDIS_PREFIX+"file_"+id, downloadSessionKey(id, cookie), f.Token, ciphertext, min(absolute, resume), size, downloadSessionDigest(cookie), maxKeys))
+	if err == nil && duration == -1 {
+		return "", 0, ErrRedisSecretCapacity
+	}
 	if err != nil || duration < 1 {
 		return "", 0, errors.New("Cannot create download session")
 	}
@@ -404,13 +416,26 @@ func downloadRedisFailure(c redis.Conn) *echo.HTTPError {
 	return echo.NewHTTPError(status, http.StatusText(status))
 }
 
-func authenticateDownloadLink(ctx context.Context, fileKey, linkKey string) (redis.Conn, []byte, *echo.HTTPError) {
+// A UUID-only target is authorized by its cookie and by a session bound to
+// the current parent record. Legacy URLs must also authenticate the share link.
+func downloadSessionTarget(target string) (string, string, error) {
+	if id, err := uuid.Parse(target); err == nil && id.String() == target {
+		return target, "", nil
+	}
+	return ParseToken(target)
+}
+
+func loadDownloadParentToken(ctx context.Context, fileKey, linkKey string) (redis.Conn, []byte, *echo.HTTPError) {
 	if len(linkKey) > hex.EncodedLen(len(fernet.Key{})) {
 		return nil, nil, echo.NewHTTPError(http.StatusNotFound, http.StatusText(http.StatusNotFound))
 	}
-	keys, err := fernet.DecodeKeys(linkKey)
-	if err != nil {
-		return nil, nil, echo.NewHTTPError(http.StatusNotFound, http.StatusText(http.StatusNotFound))
+	var keys []*fernet.Key
+	if linkKey != "" {
+		var err error
+		keys, err = fernet.DecodeKeys(linkKey)
+		if err != nil {
+			return nil, nil, echo.NewHTTPError(http.StatusNotFound, http.StatusText(http.StatusNotFound))
+		}
 	}
 	c, err := NewPool().GetContext(ctx)
 	if err != nil {
@@ -422,19 +447,19 @@ func authenticateDownloadLink(ctx context.Context, fileKey, linkKey string) (red
 		_ = c.Close()
 		return nil, nil, fault
 	}
-	if fernet.VerifyAndDecrypt(token, 0, keys) == nil {
+	if len(token) == 0 || (linkKey != "" && fernet.VerifyAndDecrypt(token, 0, keys) == nil) {
 		_ = c.Close()
 		return nil, nil, echo.NewHTTPError(http.StatusNotFound, http.StatusText(http.StatusNotFound))
 	}
 	return c, token, nil
 }
 
-// PreviewDownloadSession authenticates the bearer and cookie and returns the
+// PreviewDownloadSession authenticates the session cookie and returns the
 // authorized ZIP size without changing the session. A full GET may briefly
 // wait for another transfer to finish recording progress. Atomic admission
 // remains authoritative after the wait.
 func PreviewDownloadSession(ctx context.Context, f *models.File, cookie string, full bool) (int64, *echo.HTTPError) {
-	id, linkKey, err := ParseToken(f.FileKey)
+	id, linkKey, err := downloadSessionTarget(f.FileKey)
 	if err != nil || !validDownloadSessionCookie(cookie) {
 		return 0, echo.NewHTTPError(http.StatusNotFound, http.StatusText(http.StatusNotFound))
 	}
@@ -463,12 +488,12 @@ func PreviewDownloadSession(ctx context.Context, f *models.File, cookie string, 
 }
 
 func previewDownloadSession(ctx context.Context, f *models.File, fileKey, sessionKey, linkKey, cookie string, full bool) (int64, bool, *echo.HTTPError) {
-	c, token, fault := authenticateDownloadLink(ctx, fileKey, linkKey)
+	c, token, fault := loadDownloadParentToken(ctx, fileKey, linkKey)
 	if fault != nil {
 		return 0, false, fault
 	}
 	defer c.Close()
-	reply, err := redis.Values(previewDownloadSessionScript.DoContext(ctx, c, fileKey, sessionKey, token, maxDownloadSessionRequests, full))
+	reply, err := redis.Values(previewDownloadSessionScript.DoContext(ctx, c, fileKey, sessionKey, token, maxDownloadSessionRequests, full, linkKey == ""))
 	if err != nil {
 		return 0, false, downloadRedisFailure(c)
 	}
@@ -522,12 +547,12 @@ func ResumeStartedFileRange(f *models.File, cookie, byteRange, validator string)
 }
 
 func admitFileDownload(f *models.File, cookie, version string, full, track bool, retryIdentity string) (string, *DownloadSession, *echo.HTTPError) {
-	id, linkKey, err := ParseToken(f.FileKey)
+	id, linkKey, err := downloadSessionTarget(f.FileKey)
 	if err != nil || !validDownloadSessionCookie(cookie) {
 		return "", nil, echo.NewHTTPError(http.StatusNotFound, http.StatusText(http.StatusNotFound))
 	}
 	fileKey, sessionKey := REDIS_PREFIX+"file_"+id, downloadSessionKey(id, cookie)
-	c, token, fault := authenticateDownloadLink(context.Background(), fileKey, linkKey)
+	c, token, fault := loadDownloadParentToken(context.Background(), fileKey, linkKey)
 	if fault != nil {
 		return "", nil, fault
 	}
@@ -540,7 +565,7 @@ func admitFileDownload(f *models.File, cookie, version string, full, track bool,
 		}
 		field = "operation_" + hex.EncodeToString(random[:])
 	}
-	reply, err := redis.Values(inspectDownloadSessionScript.Do(c, fileKey, sessionKey, token, maxDownloadSessionRequests, version, full, field, retryIdentity))
+	reply, err := redis.Values(inspectDownloadSessionScript.Do(c, fileKey, sessionKey, token, maxDownloadSessionRequests, version, full, field, retryIdentity, linkKey == ""))
 	if err != nil {
 		return "", nil, downloadRedisFailure(c)
 	}

@@ -59,7 +59,7 @@ func TestBrowserReportLimiterSharedBoundAndSuppression(t *testing.T) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			allowed, first := limiter.allow(now)
+			allowed, first := limiter.allow(now, "")
 			if allowed {
 				admitted.Add(1)
 			}
@@ -78,10 +78,10 @@ func TestBrowserReportLimiterSharedBoundAndSuppression(t *testing.T) {
 	if got := limiter.takeSuppressed(); got != maxBrowserReportsPerWindow*3 {
 		t.Fatalf("suppressed %d reports", got)
 	}
-	if allowed, _ := limiter.allow(now.Add(browserReportWindow - time.Nanosecond)); allowed {
+	if allowed, _ := limiter.allow(now.Add(browserReportWindow-time.Nanosecond), ""); allowed {
 		t.Fatal("budget reopened before its window ended")
 	}
-	if allowed, _ := limiter.allow(now.Add(browserReportWindow)); !allowed {
+	if allowed, _ := limiter.allow(now.Add(browserReportWindow), ""); !allowed {
 		t.Fatal("budget did not reopen at the next window")
 	}
 	if got := limiter.takeSuppressed(); got != 1 {
@@ -197,7 +197,9 @@ func TestBrowserReportGuardThrottlesBeforeReading(t *testing.T) {
 	e.POST(browserSecurityPath, func(c *echo.Context) error { return c.NoContent(http.StatusNoContent) })
 	for i := 0; i < maxBrowserReportsPerWindow; i++ {
 		rec := httptest.NewRecorder()
-		e.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, browserSecurityPath, nil))
+		req := httptest.NewRequest(http.MethodPost, browserSecurityPath, nil)
+		req.RemoteAddr = "127.0.0.1:1234"
+		e.ServeHTTP(rec, req)
 		if rec.Code != http.StatusNoContent {
 			t.Fatalf("request %d = %d", i, rec.Code)
 		}
@@ -229,6 +231,7 @@ func TestBrowserReportContinuousSaturationEmitsBoundedAlerts(t *testing.T) {
 		now = time.Unix(2000, 0).Add(time.Duration(window) * browserReportWindow)
 		for i := 0; i < maxBrowserReportsPerWindow+20; i++ {
 			r := httptest.NewRequest(http.MethodPost, browserSecurityPath+"?leak=secret-marker", nil)
+			r.RemoteAddr = "127.0.0.1:1234"
 			r.Header.Set("User-Agent", "header-secret-marker")
 			rec := httptest.NewRecorder()
 			e.ServeHTTP(rec, r)
@@ -243,5 +246,24 @@ func TestBrowserReportContinuousSaturationEmitsBoundedAlerts(t *testing.T) {
 	}
 	if strings.Contains(logs, "secret-marker") || strings.Contains(logs, browserSecurityPath) {
 		t.Fatalf("saturation alert contains request data: %s", logs)
+	}
+}
+
+func TestBrowserReportAdmissionKeepsCapacityForOtherClients(t *testing.T) {
+	var limiter browserReportLimiter
+	now := time.Unix(2000, 0)
+	for i := 0; i < maxBrowserReportsPerClient; i++ {
+		if allowed, _ := limiter.allow(now, "192.0.2.1"); !allowed {
+			t.Fatal("client lost an available report")
+		}
+	}
+	if allowed, alert := limiter.allow(now, "192.0.2.1"); allowed || alert {
+		t.Fatal("client limit must deny without consuming the global alert")
+	}
+	if allowed, _ := limiter.allow(now, "192.0.2.2"); !allowed {
+		t.Fatal("different client lost an available report")
+	}
+	if allowed, _ := limiter.allow(now.Add(browserReportWindow), "192.0.2.1"); !allowed {
+		t.Fatal("client allowance did not reset with the global window")
 	}
 }

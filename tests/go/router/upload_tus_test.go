@@ -52,20 +52,17 @@ func TestTusTransferAndPublication(t *testing.T) {
 	if r := run("PATCH", "1", "0", nil); r.Code != 204 || r.Header().Get("Upload-Offset") != "0" {
 		t.Fatal("empty PATCH", r.Code, r.Body.String())
 	}
-	if r := run("PATCH", "0", "0", bytes.NewBufferString("abcd")); r.Code != 204 || r.Header().Get("Upload-Offset") != "4" {
-		t.Fatal("first chunk", r.Code, r.Body.String())
+	if r := run("PATCH", "0", "0", io.NopCloser(strings.NewReader("abcdefg"))); r.Code != 413 {
+		t.Fatal("manifest limit", r.Code)
+	}
+	if r := run("PATCH", "0", "0", io.NopCloser(strings.NewReader("abcdef"))); r.Code != 204 || r.Header().Get("Upload-Offset") != "6" {
+		t.Fatal("final chunk", r.Code, r.Body.String())
 	}
 	if r := run("PATCH", "0", "0", strings.NewReader("abcd")); r.Code != 409 {
 		t.Fatal("stale offset", r.Code)
 	}
-	if r := run("HEAD", "0", "", nil); r.Code != 200 || r.Header().Get("Upload-Offset") != "4" || r.Header().Get("Upload-Length") != "6" {
+	if r := run("HEAD", "0", "", nil); r.Code != 200 || r.Header().Get("Upload-Offset") != "6" || r.Header().Get("Upload-Length") != "6" {
 		t.Fatal("lost response recovery", r.Code)
-	}
-	if r := run("PATCH", "0", "4", io.NopCloser(strings.NewReader("efg"))); r.Code != 413 {
-		t.Fatal("manifest limit", r.Code)
-	}
-	if r := run("PATCH", "0", "4", io.NopCloser(strings.NewReader("ef"))); r.Code != 204 || r.Header().Get("Upload-Offset") != "6" {
-		t.Fatal("last chunk", r.Code)
 	}
 	complete := sessionPath + "/" + f.id + "/complete"
 	f.checkPublication(f.call("POST", complete, "", nil))
@@ -93,8 +90,43 @@ func TestTusConfiguredChunkSize(t *testing.T) {
 			t.Fatalf("accepted a chunk larger than 1 MB: %d", r.Code)
 		}
 	}
+	for _, body := range []io.Reader{bytes.NewReader(data[:128]), io.NopCloser(bytes.NewReader(data[:128]))} {
+		if r := patch("1.0.0", body); r.Code != http.StatusBadRequest || !strings.Contains(r.Body.String(), "chunk_too_small") {
+			t.Fatalf("Expected a minimum-size error, got %d: %s", r.Code, r.Body.String())
+		}
+	}
 	if r := patch("1.0.0", bytes.NewReader(data[:1_000_000])); r.Code != http.StatusNoContent || r.Header().Get("Upload-Offset") != "1000000" {
 		t.Fatal("one full decimal MB did not commit at the original offset", r.Code)
+	}
+	if r := tusRequest(f, "PATCH", "0", "1000000", "1.0.0", f.bearer, f.csrf, bytes.NewReader(data[1_000_000:])); r.Code != http.StatusNoContent || r.Header().Get("Upload-Offset") != "1000001" {
+		t.Fatal("short final fragment must remain valid", r.Code)
+	}
+}
+
+func TestTusHTTP2CompletionWithoutBody(t *testing.T) {
+	f := newFileSessionFixture(t)
+	manifest := `{"mode":"blocks","files":[{"name":"empty.txt","size":0}]}`
+	if r := f.call(http.MethodPost, sessionPath, "application/json", strings.NewReader(manifest)); r.Code != http.StatusCreated {
+		t.Fatal("prepare", r.Code)
+	}
+	server := httptest.NewUnstartedServer(f.e)
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+sessionPath+"/"+f.id+"/complete", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(f.cookie)
+	req.Header.Set("X-CSRF-Token", f.csrf)
+	req.Header.Set("Authorization", "Bearer "+f.bearer)
+	resp, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.ProtoMajor != 2 || resp.StatusCode != http.StatusCreated {
+		t.Fatalf("Bodyless completion returned %s over %s", resp.Status, resp.Proto)
 	}
 }
 
@@ -117,7 +149,7 @@ func TestTusConcurrentWritersAndCancellation(t *testing.T) {
 	f := newFileSessionFixture(t)
 	f.prepare("blocks")
 	start, resume := make(chan struct{}), make(chan struct{})
-	b := &gatedTusBody{start, resume, strings.NewReader("ab")}
+	b := &gatedTusBody{start, resume, strings.NewReader("abcdef")}
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() { done <- tusRequest(f, "PATCH", "0", "0", "1.0.0", f.bearer, f.csrf, b) }()
 	select {

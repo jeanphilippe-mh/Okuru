@@ -196,6 +196,7 @@ func NewWithTimeouts(idleTimeout, readTimeout, writeTimeout time.Duration) *echo
 
 	// Keep the established upload body limit before multipart and CSRF parsing.
 	e.Use(middleware.BodyLimit(maxUploadBodyBytes))
+	e.Use(preparedMultipartGuard)
 
 	// Parse multipart file bodies without writing plaintext, before CSRF's
 	// FormValue lookup can invoke the standard multipart parser.
@@ -224,7 +225,7 @@ func NewWithTimeouts(idleTimeout, readTimeout, writeTimeout time.Duration) *echo
 	e.POST(directFilePath, controllers.AddDirectFile)
 	registerPreparedRoutes(e)
 	registerBlockRoutes(e)
-	e.POST(sessionPath+"/:id/complete", controllers.CompleteUploadSession)
+	e.POST(uploadCompletePath, controllers.CompleteUploadSession)
 	e.POST(browserSecurityPath, browserSecurityReport)
 
 	return e

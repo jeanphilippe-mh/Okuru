@@ -85,7 +85,10 @@ if state then return -1 end
 local it=redis.call('TYPE',idx).ok
 if it~='none' and it~='zset' then return -2 end
 if redis.call('EXISTS',file)~=0 or (pid~='' and redis.call('EXISTS',password)~=0) then return -2 end
-if pid~='' and redis.call('DBSIZE')+2>tonumber(maxkeys) then return -3 end
+local keyCount=1
+if pid~='' then keyCount=keyCount+1 end
+if it=='none' then keyCount=keyCount+1 end
+if redis.call('DBSIZE')>tonumber(maxkeys)-keyCount then return -3 end
 local t=redis.call('TIME')
 local now=t[1]*1000+math.floor(t[2]/1000)
 local expires=now+tonumber(ttl)*1000
@@ -330,7 +333,7 @@ func (p *UploadPublication) finish(ctx context.Context, dir string) error {
 	if err = errors.Join(syncPublicationDir(disk), disk.Close()); err != nil {
 		return err
 	}
-	maxKeys, err := redisSecretMaxKeys()
+	maxKeys, err := redisShareCreationMaxKeys()
 	if err != nil {
 		return err
 	}

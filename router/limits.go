@@ -75,6 +75,7 @@ func requestLimitsWithUploadLease(idleTimeout, readTimeout, writeTimeout time.Du
 
 			r := c.Request()
 			block := r.Method == http.MethodPatch && c.Path() == tusResource
+			finalizing := r.Method == http.MethodPost && c.Path() == uploadCompletePath
 			boundary, multipartUpload := multipartFileBoundary(r)
 			if multipartUpload {
 				if r.ContentLength == 0 || r.Body == nil || r.Body == http.NoBody {
@@ -92,28 +93,11 @@ func requestLimitsWithUploadLease(idleTimeout, readTimeout, writeTimeout time.Du
 				if bodyBytes > maxUploadBodyBytes {
 					return echo.NewHTTPError(http.StatusRequestEntityTooLarge, "Request body too large").Wrap(utils.ErrSecureMultipartFileSize)
 				}
-				leaseTTL := readTimeout
-				if writeTimeout > leaseTTL {
-					leaseTTL = writeTimeout
-				}
-				if leaseTTL <= 0 || leaseTTL > time.Duration(math.MaxInt64)-10*time.Minute || acquire == nil {
-					return echo.NewHTTPError(http.StatusServiceUnavailable, "Upload admission is unavailable")
-				}
-				release, err := acquire(r, leaseTTL+10*time.Minute)
-				if err != nil || release == nil {
-					if errors.Is(err, ErrUploadLeaseBusy) {
-						c.Response().Header().Set(echo.HeaderRetryAfter, "60")
-						return echo.NewHTTPError(http.StatusTooManyRequests, "Another upload is in progress")
-					}
-					return echo.NewHTTPError(http.StatusServiceUnavailable, "Upload admission is unavailable")
+				release, err := acquireUploadWork(c, max(readTimeout, writeTimeout), acquire)
+				if err != nil {
+					return err
 				}
 				defer release()
-				select {
-				case uploadSlots <- struct{}{}:
-					defer func() { <-uploadSlots }()
-				default:
-					return echo.NewHTTPError(http.StatusServiceUnavailable, "Upload capacity is busy")
-				}
 				if multipartUpload {
 					if bodyBytes < 0 {
 						bodyBytes = maxUploadBodyBytes
@@ -193,9 +177,44 @@ func requestLimitsWithUploadLease(idleTimeout, readTimeout, writeTimeout time.Du
 					return err
 				}
 			}
+			if finalizing {
+				if r.ContentLength > 0 {
+					return echo.NewHTTPError(http.StatusBadRequest, "Upload completion does not accept a request body")
+				}
+				release, err := acquireUploadWork(c, max(readTimeout, writeTimeout), acquire)
+				if err != nil {
+					return err
+				}
+				defer release()
+			}
 			return next(c)
 		}
 	}
+}
+
+func acquireUploadWork(c *echo.Context, timeout time.Duration, acquire func(*http.Request, time.Duration) (func(), error)) (func(), error) {
+	// Bound concurrent Redis admission as well as storage work.
+	select {
+	case uploadSlots <- struct{}{}:
+	default:
+		return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "Upload capacity is busy")
+	}
+	if timeout > 0 && timeout <= time.Duration(math.MaxInt64)-10*time.Minute && acquire != nil {
+		release, err := acquire(c.Request(), timeout+10*time.Minute)
+		if err == nil && release != nil {
+			return func() {
+				release()
+				<-uploadSlots
+			}, nil
+		}
+		if errors.Is(err, ErrUploadLeaseBusy) {
+			<-uploadSlots
+			c.Response().Header().Set(echo.HeaderRetryAfter, "60")
+			return nil, echo.NewHTTPError(http.StatusTooManyRequests, "Another upload is in progress")
+		}
+	}
+	<-uploadSlots
+	return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "Upload admission is unavailable")
 }
 
 func bufferSmallRequestBody(c *echo.Context) error {

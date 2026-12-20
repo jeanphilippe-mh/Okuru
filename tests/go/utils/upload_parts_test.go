@@ -171,11 +171,12 @@ func TestUploadPartsBudgetFollowsActualWrites(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(FILEFOLDER, uploadPartPrefix+id)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("No-data session left a staging directory: %v", err)
 	}
-	if offset, err := AppendUploadPart(t.Context(), session, bearer, 0, 0, 3, 1024, strings.NewReader("abc")); err != nil || offset != 3 {
+	part := strings.Repeat("x", minUploadPartBytes)
+	if offset, err := AppendUploadPart(t.Context(), session, bearer, 0, 0, int64(len(part)), 1_000_000, strings.NewReader(part)); err != nil || offset != int64(len(part)) {
 		t.Fatalf("Small block within quota: offset %d, error %v", offset, err)
 	}
 	// The unfinished large file must not monopolize capacity. Only its sealed
-	// three-byte block and encryption overhead now count against the quota.
+	// block and encryption overhead now count against the quota.
 	next, err := ReserveFinalArchiveStorage(FILEFOLDER, 1024, 1)
 	if err != nil {
 		t.Fatalf("Small independent archive lost capacity: %v", err)

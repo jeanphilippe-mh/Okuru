@@ -12,6 +12,8 @@ import (
 	"filippo.io/age"
 )
 
+const minUploadPartBytes = 256 << 10
+
 // Bind each ciphertext to its position. A misplaced, otherwise authentic age
 // file cannot substitute data at another offset or in another manifest entry.
 func (p uploadPart) header() [16]byte {
@@ -103,15 +105,22 @@ func AppendUploadPart(ctx context.Context, s *UploadSession, bearer string, inde
 	if body == nil {
 		return pos, uploadSessionError("invalid_request")
 	}
-	// Probe one byte first so empty PATCHes are inexpensive and cannot consume
-	// the bounded journal or leave a staging file.
-	var first [1]byte
-	n, err := io.ReadFull(body, first[:])
+	// Require useful progress before reserving disk space and syncing a part.
+	// The final fragment may be shorter, and an empty PATCH stays a no-op.
+	minimum := min(minUploadPartBytes, limit)
+	if declared > 0 && declared < minimum {
+		return pos, uploadSessionError("chunk_too_small")
+	}
+	first := make([]byte, max(1, minimum))
+	n, err := io.ReadFull(body, first)
 	if n == 0 && errors.Is(err, io.EOF) {
 		if declared > 0 {
 			return pos, uploadSessionError("invalid_request")
 		}
 		return pos, nil
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		return pos, uploadSessionError("chunk_too_small")
 	}
 	if err != nil {
 		return pos, uploadReadError(err)
@@ -159,9 +168,9 @@ func AppendUploadPart(ctx context.Context, s *UploadSession, bearer string, inde
 	header := p.header()
 	_, err = sealed.Write(header[:])
 	if err == nil {
-		_, err = sealed.Write(first[:])
+		_, err = sealed.Write(first)
 	}
-	observed := int64(1)
+	observed := int64(n)
 	if err == nil {
 		var buf [32 << 10]byte
 		nextTouch := time.Now().Add(time.Minute)

@@ -18,11 +18,13 @@ The endpoint retains the existing CSRF protection. It accepts only a small JSON
 object with an allowlisted kind and category, up to 1,024 bytes. Invalid fields,
 duplicate fields, unsupported content types and oversized bodies are rejected.
 It admits at most 60 requests per minute per server process, including invalid
-and blocked requests, before reading the body. There is no unbounded per-client
-state and no normal per-request application log for this POST endpoint. The
-first request rejected for exceeding the limit in each window emits a bounded
-rate-limit warning. A later accepted observation includes a bounded count of
-previously suppressed reports.
+and blocked requests, before reading the body. An independently attributable
+client can use up to 10 of those places. A shared proxy without validated
+forwarding information retains the shared process allowance. The limiter only
+keeps client buckets for the current minute. There is no normal per-request
+application log for this POST endpoint. The first request rejected by the
+process limit in each window emits a bounded rate-limit warning. A later
+accepted observation includes a bounded count of previously suppressed reports.
 
 Accepted observations use the existing `security.browser_report` warning event.
 The `kind`, `browser_category`, `source: untrusted_browser` and `suppressed`
