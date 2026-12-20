@@ -261,7 +261,11 @@ func retirePublication(root *os.Root, name, id string, cutoff time.Time, dryRun 
 	}
 	// Recovery enumerates canonical UUID directories only. Persist the rename
 	// before deleting either link; a subsequent disk pass resumes this state.
-	if err := syncPublicationDir(filepath.Join(root.Name(), journalDirName)); err != nil {
+	journal, err := openPublicationDirectory(root, journalDirName)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(syncPublicationDir(journal), journal.Close()); err != nil {
 		return err
 	}
 	if archive != nil {
@@ -269,7 +273,7 @@ func retirePublication(root *os.Root, name, id string, cutoff time.Time, dryRun 
 			return err
 		}
 	}
-	if err := syncPublicationDir(root.Name()); err != nil {
+	if err := syncPublicationDir(root); err != nil {
 		return err
 	}
 	for _, file := range []string{"intent.tmp", witnessName, intentFileName} {

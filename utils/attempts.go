@@ -13,17 +13,15 @@ local ttl = tonumber(ARGV[1])
 if not ttl or ttl <= 0 or ttl ~= math.floor(ttl) then
     return redis.error_reply('invalid record expiry')
 end
--- A nonzero budget limits the entire selected Redis database. DBSIZE and
+-- The budget limits the entire selected Redis database. DBSIZE and
 -- creation run in the same script so other processes cannot race admission.
 local maxKeys = tonumber(ARGV[2])
-if not maxKeys or maxKeys < 0 or maxKeys ~= math.floor(maxKeys) then
+if not maxKeys or maxKeys <= 0 or maxKeys ~= math.floor(maxKeys) then
     return redis.error_reply('invalid Redis key limit')
 end
-if maxKeys > 0 then
-    local count = redis.pcall('DBSIZE')
-    if type(count) == 'table' and count.err then return count end
-    if count >= maxKeys then return 0 end
-end
+local count = redis.pcall('DBSIZE')
+if type(count) == 'table' and count.err then return count end
+if count >= maxKeys then return 0 end
 if redis.call('EXISTS', KEYS[1]) ~= 0 then
     return redis.error_reply('record already exists')
 end
@@ -49,15 +47,11 @@ end
 return 1
 `)
 
-func createExpiringHash(c redis.Conn, key string, ttl int, fields ...interface{}) error {
-	return createExpiringHashWithKeyLimit(c, key, ttl, 0, fields...)
-}
-
 func createExpiringHashWithKeyLimit(c redis.Conn, key string, ttl int, maxKeys int64, fields ...interface{}) error {
 	if ttl <= 0 {
 		return errors.New("Invalid record expiry")
 	}
-	if maxKeys < 0 {
+	if maxKeys <= 0 {
 		return errors.New("Invalid Redis key limit")
 	}
 	args := append(redis.Args{}.Add(key, ttl, maxKeys), fields...)

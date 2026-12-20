@@ -1,6 +1,8 @@
 # Security verification and build requirements
 
-The module specifies Go 1.27.4 and Echo v5.4.6. Go 1.27.4 fixes GO-2026-6859, and age is used for encrypted file storage. Rebuild the executable: editing go.mod does not patch a deployed binary. Check the active executable with `go version -m <actual ExecStart binary>` on a host with the Go toolchain installed.
+[go.mod](../go.mod) requires Go 1.27.5 and pins Echo v5.5.0. [Go 1.27.5](https://go.dev/doc/devel/release#go1.27.5) includes security fixes for HTTP, multipart forms, MIME and JSON. It also includes the fix for [GO-2026-6859](https://pkg.go.dev/vuln/GO-2026-6859) introduced in Go 1.27.4.
+
+Rebuild Okuru after upgrading Go. Before restarting the service, run `go version -m` on the executable referenced by `ExecStart` to verify its Go and Echo versions.
 
 The workflow runs module verification, go vet, race-enabled tests and govulncheck v1.9.0 with a fresh public database. Redis is a disposable test service without production credentials. All GitHub actions are pinned to verified release commit SHAs; token permissions are read-only and checkout credentials are not persisted. Existing CodeQL remains separate.
 

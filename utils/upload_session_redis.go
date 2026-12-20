@@ -62,7 +62,7 @@ local function schedule(k,i,untilAt,terminal)
 end
 local function finish(k,i,state,when)
  redis.call('HSET',k,'state',state)
- redis.call('HDEL',k,'envelope','result','publication_id')
+ redis.call('HDEL',k,'envelope','result','publication_id','multipart_idle')
  schedule(k,i,when+keep,true)
 end
 local function normalize(k,i,force)
@@ -93,8 +93,15 @@ if op=='sweep' then
  return {'ok'}
 end
 local state=normalize(key,id,false)
+local function resetMultipart()
+ local initial=tonumber(redis.call('HGET',key,'multipart_idle'))
+ if initial and initial<=now then finish(key,id,'expired',initial);return end
+ if initial then schedule(key,id,initial,false) end
+ redis.call('HDEL',key,'multipart_idle')
+ redis.call('HSET',key,'state','open','bytes',0,'body_total',-1)
+end
 local function revertUnbound()
- if redis.call('HGET',key,'mode')=='blocks' then redis.call('HSET',key,'state','receiving') else redis.call('HSET',key,'state','open','bytes',0,'body_total',-1) end
+ if redis.call('HGET',key,'mode')=='blocks' then redis.call('HSET',key,'state','receiving') else resetMultipart() end
 end
 if op=='recover_unbound' then
  if state=='finalizing' and redis.call('HGET',key,'generation')==gen and redis.call('HEXISTS',key,'publication_id')==0 then
@@ -116,16 +123,14 @@ if op=='create' then
  if redis.call('HGET',admission,'api')~='open' then return {'closed'} end
  if ARGV[5]=='blocks' and (ARGV[12]~='1' or redis.call('HGET',admission,'blocks')~='open') then return {'closed'} end
  local entries=redis.call('ZRANGE',idx,0,255)
- local count=0
  for _,entry in ipairs(entries) do
   local other=ARGV[13]..entry
   local otherState=normalize(other,entry,false)
-  if active(otherState) then
-   count=count+1
-   if ARGV[10]~='' and redis.call('HGET',other,'identity')==ARGV[10] then return {'capacity'} end
-  end
+  if active(otherState) and ARGV[10]~='' and redis.call('HGET',other,'identity')==ARGV[10] then return {'capacity'} end
  end
- if count>=4 or redis.call('ZCARD',idx)>=256 then return {'capacity'} end
+ -- Manifest records have their own bounded index. Transfer leases charge
+ -- active requests independently when they begin processing an upload.
+ if redis.call('ZCARD',idx)>=256 then return {'capacity'} end
  local clientRate=ARGV[13]..'rate_'..ARGV[15]
  local globalRate=ARGV[13]..'rate_global'
  local clientLimit=ARGV[10]=='' and 100 or 20
@@ -177,12 +182,12 @@ local mode=redis.call('HGET',key,'mode')
 if op=='begin_multipart' then
  if mode~='multipart' then return {'wrong_mode'} end
  if state~='open' then return {'busy'} end
- redis.call('HSET',key,'state','receiving','body_total',ARGV[5],'bytes',0);touch();return {'ok'}
+ redis.call('HSET',key,'state','receiving','body_total',ARGV[5],'bytes',0,'multipart_idle',redis.call('HGET',key,'until'));return {'ok'}
 end
 if op=='reset' then
  if mode~='multipart' then return {'wrong_mode'} end
  if state~='receiving' then return {'busy'} end
- redis.call('HSET',key,'state','open','body_total',-1,'bytes',0);return {'ok'}
+ resetMultipart();return {'ok'}
 end
 if op=='progress' then
  if mode~='multipart' or state~='receiving' then return {'busy'} end

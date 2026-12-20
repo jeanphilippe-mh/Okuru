@@ -183,6 +183,7 @@ func ReadIndex(context *echo.Context) error {
 }
 
 func RevealPassword(context *echo.Context) error {
+	context.Response().Header().Set(echo.HeaderCacheControl, "private, no-store")
 	dataContext := NewDataContext()
 	// Retrieve the CSRF token
 	csrfToken := context.Get("csrf")

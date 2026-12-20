@@ -8,6 +8,7 @@ import (
 )
 
 const tusResource = "/api/v2/uploads/:id/files/:index"
+const uploadCompletePath = sessionPath + "/:id/complete"
 
 func registerBlockRoutes(e *echo.Echo) {
 	e.OPTIONS(tusResource, controllers.UploadTusOptions)
@@ -28,9 +29,6 @@ func checkTusVersion(c *echo.Context) error {
 }
 func checkPatchAdmission(c *echo.Context) error {
 	r := c.Request()
-	if _, err := utils.AuthorizeUploadSession(r.Context(), c.Param("id"), utils.UploadBearer(r), false); err != nil {
-		return controllers.UploadSessionErrorResponse(c, err)
-	}
 	if r.Header.Get("Content-Type") != "application/offset+octet-stream" {
 		return echo.ErrUnsupportedMediaType
 	}

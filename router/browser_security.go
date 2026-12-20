@@ -23,6 +23,7 @@ const (
 	maxBrowserReportBytes      = 1024
 	browserReportWindow        = time.Minute
 	maxBrowserReportsPerWindow = 60
+	maxBrowserReportsPerClient = 10
 )
 
 type browserReportLimiter struct {
@@ -31,24 +32,34 @@ type browserReportLimiter struct {
 	count      uint32
 	suppressed uint32
 	alerted    bool
+	clients    map[string]uint32
 }
 
-func (l *browserReportLimiter) allow(now time.Time) (allowed, firstRefusal bool) {
+func (l *browserReportLimiter) allow(now time.Time, client string) (allowed, firstRefusal bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.start.IsZero() || now.Before(l.start) || now.Sub(l.start) >= browserReportWindow {
 		l.start, l.count = now, 0
 		l.alerted = false
+		clear(l.clients)
 	}
-	if l.count >= maxBrowserReportsPerWindow {
+	globalLimit := l.count >= maxBrowserReportsPerWindow
+	if globalLimit || l.clients[client] >= maxBrowserReportsPerClient {
 		if l.suppressed < ^uint32(0) {
 			l.suppressed++
 		}
-		first := !l.alerted
-		l.alerted = true
+		first := globalLimit && !l.alerted
+		l.alerted = l.alerted || globalLimit
 		return false, first
 	}
 	l.count++
+	// Only accepted requests allocate a bucket, bounded by the global limit.
+	if client != "" {
+		if l.clients == nil {
+			l.clients = make(map[string]uint32)
+		}
+		l.clients[client]++
+	}
 	return true, false
 }
 
@@ -77,7 +88,14 @@ func browserSecurityGuardWithClock(limiter *browserReportLimiter, now func() tim
 			if r.URL.Path != browserSecurityPath || r.Method != http.MethodPost {
 				return next(c)
 			}
-			allowed, firstRefusal := limiter.allow(now())
+			client, err := utils.ClientIdentity(r)
+			if err != nil {
+				return c.NoContent(http.StatusBadRequest)
+			}
+			if utils.SharedClientIdentity(client) {
+				client = ""
+			}
+			allowed, firstRefusal := limiter.allow(now(), client)
 			if !allowed {
 				if firstRefusal {
 					// A bounded alert is emitted even when the budget is saturated

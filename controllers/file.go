@@ -228,9 +228,6 @@ func DownloadFile(context *echo.Context) error {
 		auditUnavailable(context, previewErr, "file.download_unavailable", "File download unavailable")
 		return context.Render(http.StatusNotFound, "404.html", dataContext)
 	}
-	if downloadSharePath(f.FileKey) == "" {
-		return context.NoContent(http.StatusNotFound)
-	}
 	releaseDownload, err := admitArchiveDownload(context, archiveName)
 	if err != nil {
 		return err
@@ -265,6 +262,9 @@ func DownloadFile(context *echo.Context) error {
 	}
 	if retrieveErr != nil {
 		auditUnavailable(context, retrieveErr, "file.download_unavailable", "File download unavailable")
+		if retrieveErr.Code == http.StatusServiceUnavailable {
+			return retrieveErr
+		}
 		return context.Render(http.StatusNotFound, "404.html", dataContext)
 	}
 	// The authenticated record must be the same one whose format determined
@@ -314,6 +314,9 @@ func DownloadFile(context *echo.Context) error {
 	defer archive.file.Close()
 	value, cookieLifetime, err := CreateClaimedDownloadSession(f, secret, archive.size, claim, archive.etag)
 	if err != nil {
+		if errors.Is(err, ErrRedisSecretCapacity) {
+			return echo.NewHTTPError(http.StatusServiceUnavailable, "Download session storage is temporarily unavailable")
+		}
 		return echo.NewHTTPError(http.StatusInternalServerError, http.StatusText(http.StatusInternalServerError))
 	}
 	cookieName, err := downloadSessionCookie(f.FileKey, value)
@@ -645,6 +648,9 @@ func addFile(context *echo.Context, mode fileUploadMode) error {
 	var httpErr *echo.HTTPError
 	fileToken, httpErr = SetFile(f.Password, f.TTL, f.Views, f.Deletable, provided, f.PasswordProvidedKey, archiveFormat)
 	if httpErr != nil {
+		if httpErr.Code == http.StatusServiceUnavailable {
+			return fail(http.StatusServiceUnavailable, "File storage is unavailable")
+		}
 		return fail(http.StatusInternalServerError, "There was a problem during file processing")
 	}
 	archiveName, err := archiveNameFromToken(fileToken)

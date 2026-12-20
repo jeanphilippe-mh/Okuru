@@ -54,11 +54,16 @@ func TestUploadPartsEncryptedStorageAndCleanup(t *testing.T) {
 		t.Fatal(offset, err)
 	}
 	set := localPartSet(id)
-	files, err := os.ReadDir(set.dir)
+	if set == nil || set.root == nil {
+		t.Fatal("Staging session must retain its directory handle")
+	}
+	chunkRoot := set.root
+	stagingPath := filepath.Join(FILEFOLDER, uploadPartPrefix+id)
+	files, err := os.ReadDir(stagingPath)
 	if err != nil || len(files) != 2 {
 		t.Fatal("unexpected staging contents", len(files), err)
 	}
-	data, err := os.ReadFile(set.files[0][0].path)
+	data, err := chunkRoot.ReadFile(set.files[0][0].name)
 	if err != nil || !bytes.HasPrefix(data, []byte("age-encryption.org/v1")) || bytes.Contains(data, []byte("private-plaintext")) {
 		t.Fatal("plaintext or missing age envelope")
 	}
@@ -83,7 +88,7 @@ func TestUploadPartsEncryptedStorageAndCleanup(t *testing.T) {
 		}
 	}
 	data[len(data)-1] ^= 1
-	if err = os.WriteFile(set.files[0][0].path, data, 0600); err != nil {
+	if err = chunkRoot.WriteFile(set.files[0][0].name, data, 0600); err != nil {
 		t.Fatal(err)
 	}
 	in, err := sources[0].Open()
@@ -102,8 +107,11 @@ func TestUploadPartsEncryptedStorageAndCleanup(t *testing.T) {
 	if err = SweepUploadParts(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = os.Stat(set.dir); !errors.Is(err, os.ErrNotExist) || localPartSet(id) != nil {
+	if _, err = os.Stat(stagingPath); !errors.Is(err, os.ErrNotExist) || localPartSet(id) != nil {
 		t.Fatal("expired storage or reservation retained")
+	}
+	if _, err := chunkRoot.Stat("."); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("Staging directory handle was not closed: %v", err)
 	}
 	if err = ReleaseUploadParts(id); err != nil {
 		t.Fatal("duplicate cleanup", err)
@@ -163,11 +171,12 @@ func TestUploadPartsBudgetFollowsActualWrites(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(FILEFOLDER, uploadPartPrefix+id)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("No-data session left a staging directory: %v", err)
 	}
-	if offset, err := AppendUploadPart(t.Context(), session, bearer, 0, 0, 3, 1024, strings.NewReader("abc")); err != nil || offset != 3 {
+	part := strings.Repeat("x", minUploadPartBytes)
+	if offset, err := AppendUploadPart(t.Context(), session, bearer, 0, 0, int64(len(part)), 1_000_000, strings.NewReader(part)); err != nil || offset != int64(len(part)) {
 		t.Fatalf("Small block within quota: offset %d, error %v", offset, err)
 	}
 	// The unfinished large file must not monopolize capacity. Only its sealed
-	// three-byte block and encryption overhead now count against the quota.
+	// block and encryption overhead now count against the quota.
 	next, err := ReserveFinalArchiveStorage(FILEFOLDER, 1024, 1)
 	if err != nil {
 		t.Fatalf("Small independent archive lost capacity: %v", err)
@@ -198,5 +207,39 @@ func TestUploadPartsReadEmptyFilesWithoutStaging(t *testing.T) {
 	closeErr := in.Close()
 	if n != 0 || !errors.Is(readErr, io.EOF) || closeErr != nil || localPartSet(id) != nil {
 		t.Fatalf("Empty file opened staging or returned data: %d, %v, %v", n, readErr, closeErr)
+	}
+}
+
+func TestUploadPartSweepCleansUnrelatedAbandonedSessions(t *testing.T) {
+	_, _, _ = sessionTestSetup(t)
+	prev := FILEFOLDER
+	FILEFOLDER = t.TempDir()
+	t.Cleanup(func() { FILEFOLDER = prev })
+
+	lockedPath := filepath.Join(FILEFOLDER, uploadPartPrefix+uuid.NewString())
+	abandonedPath := filepath.Join(FILEFOLDER, uploadPartPrefix+uuid.NewString())
+	for _, path := range []string{lockedPath, abandonedPath} {
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marker, err := os.OpenFile(filepath.Join(lockedPath, "owner"), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer marker.Close()
+	locked, err := quotaTryLock(marker)
+	if err != nil || !locked {
+		t.Fatalf("Could not hold the staging ownership lock: %v", err)
+	}
+	defer quotaUnlock(marker)
+	if _, code := UploadSessionHTTPError(SweepUploadParts(t.Context())); code != "busy" {
+		t.Fatalf("Expected the locked staging directory to be reported as busy, got %q", code)
+	}
+	if _, err := os.Stat(lockedPath); err != nil {
+		t.Fatalf("Active storage must be preserved: %v", err)
+	}
+	if _, err := os.Stat(abandonedPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Unrelated abandoned storage was not removed: %v", err)
 	}
 }

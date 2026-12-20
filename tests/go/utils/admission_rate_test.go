@@ -3,7 +3,9 @@ package utils
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -181,12 +183,17 @@ func TestAdmissionSharedProxyUsesGlobalBudgetAndIgnoresSpoofedHeaders(t *testing
 
 func TestPreparedFileCreationChargesRetriesOnce(t *testing.T) {
 	conn, r, m := sessionTestSetup(t)
+	t.Setenv("OKURU_FILE_CREATION_BURST", "1")
 	ctx := t.Context()
 	m.Mode = "multipart"
 	id, bearer := uuid.NewString(), newUploadSecret()
 	if _, _, err := PrepareFileUploadSession(ctx, r, id, bearer, m); err != nil {
 		t.Fatal(err)
 	}
+	per, global := admissionKeys("1.1.1.1", "file_create")
+	global += "_v2"
+	t.Cleanup(func() { _, _ = conn.Do("DEL", per, global) })
+	var first int64
 	for attempt := 0; attempt < 3; attempt++ {
 		if err := BeginMultipartAttempt(ctx, id, bearer, 7); err != nil {
 			t.Fatal(err)
@@ -194,24 +201,131 @@ func TestPreparedFileCreationChargesRetriesOnce(t *testing.T) {
 		if err := BeginUploadPublication(ctx, id, bearer); err != nil {
 			t.Fatal(err)
 		}
-		allowed, err := AllowPreparedFileCreation(r, id, bearer, 1, 1, time.Hour)
-		if !allowed || err != nil {
-			t.Fatalf("attempt %d: allowed=%t err=%v", attempt, allowed, err)
+		delay, err := PreparedFileCreationDelay(r, id, bearer)
+		if delay != 0 || err != nil {
+			t.Fatalf("attempt %d: delay=%v err=%v", attempt, delay, err)
 		}
+		tat, err := redis.Int64(conn.Do("GET", global))
+		if err != nil || (attempt > 0 && tat != first) {
+			t.Fatalf("prepared retry spent a second global slot: attempt %d, err=%v", attempt, err)
+		}
+		first = tat
 		if err := RevertUploadPublication(ctx, id, bearer); err != nil {
 			t.Fatal(err)
 		}
 	}
-	keys, err := redis.Strings(conn.Do("KEYS", REDIS_PREFIX+"admission_file_create_*"))
-	if err != nil || len(keys) != 2 {
-		t.Fatal("expected the per-client and global counters", len(keys), err)
+	if delay, err := FileCreationDelay(r); err != nil || delay <= 0 {
+		t.Fatal("native uploads should still consume the same budget", delay, err)
 	}
-	for _, key := range keys {
-		if n, err := redis.Int(conn.Do("GET", key)); err != nil || n != 1 {
-			t.Fatal("expected exactly one debit", n, err)
-		}
+	if n, err := redis.Int(conn.Do("GET", per)); err != nil || n != 1 {
+		t.Fatal("expected exactly one individual debit", n, err)
 	}
-	if allowed, err := AllowClientAction(r, "file_create", 1, 1, time.Hour); err != nil || allowed {
-		t.Fatal("native uploads should still consume the same budget", allowed, err)
+}
+
+func TestCreationBudgetsReplenishOnePlaceAndIgnoreLegacyGlobal(t *testing.T) {
+	conn := admissionTestRedis(t)
+	t.Setenv("OKURU_TRUSTED_PROXY_CIDRS", "")
+	for _, tc := range []struct {
+		action, env string
+		admit       func(*http.Request) (time.Duration, error)
+	}{
+		{"file_create", "OKURU_FILE_CREATION_", FileCreationDelay},
+		{"secret_create", "OKURU_SECRET_CREATION_", SecretCreationDelay},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			t.Setenv(tc.env+"BURST", "2")
+			t.Setenv(tc.env+"REFILL_SECONDS", "60")
+			req := httptest.NewRequest(http.MethodPost, "/", nil)
+			req.RemoteAddr = "127.0.0.1:1234"
+			_, legacy := admissionKeys("shared", tc.action)
+			bucket := legacy + "_v2"
+			t.Cleanup(func() { _, _ = conn.Do("DEL", legacy, bucket) })
+			if _, err := conn.Do("SET", legacy, 400, "EX", 86400); err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 2; i++ {
+				if delay, err := tc.admit(req); err != nil || delay != 0 {
+					t.Fatalf("initial allowance at %d: delay=%v err=%v", i, delay, err)
+				}
+			}
+			before, err := redis.Int64(conn.Do("GET", bucket))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if delay, err := tc.admit(req); err != nil || delay <= 0 || delay > time.Minute {
+				t.Fatalf("full bucket recovery: delay=%v err=%v", delay, err)
+			}
+			after, err := redis.Int64(conn.Do("GET", bucket))
+			if err != nil || after != before {
+				t.Fatalf("denied admission moved the replenishment time: before=%d after=%d err=%v", before, after, err)
+			}
+			// Construct the equivalent Redis state after one refill interval.
+			if _, err := conn.Do("SET", bucket, before-60_000, "EX", 60); err != nil {
+				t.Fatal(err)
+			}
+			if delay, err := tc.admit(req); err != nil || delay != 0 {
+				t.Fatalf("replenished place unavailable: delay=%v err=%v", delay, err)
+			}
+			if delay, err := tc.admit(req); err != nil || delay <= 0 {
+				t.Fatalf("one refill admitted more than one creation: delay=%v err=%v", delay, err)
+			}
+			keys, err := redis.Strings(conn.Do("KEYS", REDIS_PREFIX+"admission_"+tc.action+"_*"))
+			if err != nil || len(keys) != 2 {
+				t.Fatalf("shared proxy should create no individual key: %d keys, err=%v", len(keys), err)
+			}
+		})
+	}
+}
+
+func TestCreationBudgetRemainsAtomicAcrossWorkers(t *testing.T) {
+	conn := admissionTestRedis(t)
+	t.Setenv("OKURU_FILE_CREATION_BURST", "3")
+	t.Setenv("OKURU_FILE_CREATION_REFILL_SECONDS", "60")
+	per, global := admissionKeys("192.0.2.1", "file_create")
+	t.Cleanup(func() { _, _ = conn.Do("DEL", per, global+"_v2") })
+	var accepted, failed atomic.Int32
+	var group sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		group.Go(func() {
+			req := httptest.NewRequest(http.MethodPost, "/", nil)
+			delay, err := FileCreationDelay(req)
+			if err != nil {
+				failed.Add(1)
+			} else if delay == 0 {
+				accepted.Add(1)
+			}
+		})
+	}
+	group.Wait()
+	if got, errors := accepted.Load(), failed.Load(); got != 3 || errors != 0 {
+		t.Fatalf("accepted=%d errors=%d, want 3 and 0", got, errors)
+	}
+}
+
+func TestCreationBudgetRejectsInvalidSettingsOrState(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	for _, tc := range []struct{ burst, interval string }{
+		{"0", "864"}, {"101", "864"}, {"10", "0"}, {"10", "3601"}, {"100", "865"},
+	} {
+		t.Run(tc.burst+"/"+tc.interval, func(t *testing.T) {
+			t.Setenv("OKURU_FILE_CREATION_BURST", tc.burst)
+			t.Setenv("OKURU_FILE_CREATION_REFILL_SECONDS", tc.interval)
+			if _, err := FileCreationDelay(req); !errors.Is(err, ErrAdmissionUnavailable) {
+				t.Fatalf("invalid settings did not fail closed: %v", err)
+			}
+		})
+	}
+	conn := admissionTestRedis(t)
+	per, global := admissionKeys("192.0.2.1", "file_create")
+	global += "_v2"
+	t.Cleanup(func() { _, _ = conn.Do("DEL", per, global) })
+	if _, err := conn.Do("SET", global, "invalid", "EX", 60); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FileCreationDelay(req); !errors.Is(err, ErrAdmissionUnavailable) {
+		t.Fatalf("invalid Redis state did not fail closed: %v", err)
+	}
+	if n, err := redis.Int(conn.Do("EXISTS", per)); err != nil || n != 0 {
+		t.Fatal("invalid global state should not debit the client", n, err)
 	}
 }

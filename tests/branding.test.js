@@ -14,16 +14,19 @@ function pngSize(file) {
 }
 test('social metadata uses one shared English preview', () => {
   const og = getMeta('og:image');
-  assert.deepEqual(og, ['https://share.jeanphilippe.io/images/okuru-preview-en@2x.png']);
+  assert.deepEqual(og, ['https://share.jeanphilippe.io/images/okuru-preview-en@2x.jpg']);
   assert.deepEqual(getMeta('twitter:image'), og);
   assert.deepEqual(getMeta('og:image:width'), ['2400']);
   assert.deepEqual(getMeta('og:image:height'), ['1260']);
   assert.deepEqual(getMeta('description'), getMeta('og:description'));
   assert.deepEqual(getMeta('description'), getMeta('twitter:description'));
-  assert.deepEqual(getMeta('og:image:type'), ['image/png']);
-  assert.deepEqual(pngSize('images/okuru-preview-en@2x.png'), [2400, 1260]);
-  assert.deepEqual(pngSize('images/okuru-preview-en@3x.png'), [3600, 1890]);
-  assert.equal(fs.existsSync(path.join(publicDir, 'images/okuru-preview-en.jpg')), true);
+  assert.deepEqual(getMeta('og:image:type'), ['image/jpeg']);
+  for (const suffix of ['', '@2x', '@3x']) {
+    const file = `okuru-preview-en${suffix}.jpg`;
+    const jpeg = fs.readFileSync(path.join(publicDir, 'images', file));
+    assert.equal(jpeg.subarray(0, 3).toString('hex'), 'ffd8ff', file);
+    assert.ok(jpeg.length < 600_000, `${file} should be under 600 KB`);
+  }
 });
 test('manifest and links resolve to real assets with the declared icon dimensions', () => {
   for (const icon of manifest.icons) {

@@ -172,3 +172,22 @@ func TestMaskedControllerFailuresRetainPublicStatusesAndLogErrors(t *testing.T) 
 		})
 	}
 }
+
+func TestBrowserSecretRevealIsNotCacheable(t *testing.T) {
+	configureCompatibilityRedis(t)
+	const secret = "Synthetic plaintext"
+	token, err := utils.SetPassword(secret, 120, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/reveal", nil)
+	response := httptest.NewRecorder()
+	context := echo.New().NewContext(request, response)
+	context.SetPathValues(echo.PathValues{{Name: "password_key", Value: token}})
+	if err := RevealPassword(context); err != nil || response.Code != http.StatusOK || response.Body.String() != secret {
+		t.Fatalf("secret reveal failed with status %d: %v", response.Code, err)
+	}
+	if response.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatal("plaintext reveal is missing its cache policy")
+	}
+}

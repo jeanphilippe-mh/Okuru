@@ -20,7 +20,24 @@ func OpenStorageArchive(path string) (*os.File, error) {
 		return nil, err
 	}
 	defer guard.Close()
-	base := filepath.Base(path)
+	return openGuardedStorageArchive(guard, filepath.Base(path), path)
+}
+
+// The upload session already owns the directory guard. Open just the leaf
+// relative to its handle, without resolving the staging path again.
+func openStagedUploadPart(_ *os.Root, guard *StoragePathGuard, name string) (*os.File, error) {
+	return openGuardedStorageArchive(guard, name, name)
+}
+
+func openGuardedStorageArchive(guard *StoragePathGuard, base, label string) (*os.File, error) {
+	if guard == nil {
+		return nil, os.ErrInvalid
+	}
+	guard.mu.Lock()
+	defer guard.mu.Unlock()
+	if guard.closed || len(guard.handles) == 0 {
+		return nil, os.ErrClosed
+	}
 	if !safeWindowsPathComponent(base) || strings.ContainsAny(base, `:\/`) {
 		return nil, errors.New("Invalid archive name")
 	}
@@ -49,5 +66,5 @@ func OpenStorageArchive(path string) (*os.File, error) {
 		_ = windows.CloseHandle(h)
 		return nil, errors.New("Archive is not a regular non-reparse file")
 	}
-	return os.NewFile(uintptr(h), path), nil
+	return os.NewFile(uintptr(h), label), nil
 }
