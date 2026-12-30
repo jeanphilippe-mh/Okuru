@@ -125,7 +125,7 @@ func PrepareFileUploadSession(ctx context.Context, r *http.Request, id, bearer s
 		activeIdentity = ""
 		identityDigest = "shared"
 	}
-	budget, err := redisSecretMaxKeys()
+	budget, err := redisShareCreationMaxKeys()
 	if err != nil {
 		return nil, false, err
 	}

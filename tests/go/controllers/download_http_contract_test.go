@@ -312,9 +312,9 @@ func TestDownloadLostRedisReply(t *testing.T) {
 				}
 				switch stage {
 				case "preview":
-					return len(args) == 7 && args[5] == 32 && args[6] == false
+					return len(args) == 8 && args[5] == 32 && args[6] == false && args[7] == true
 				case "admission":
-					return len(args) == 10 && args[6] == "3"
+					return len(args) == 11 && args[6] == "3" && args[10] == true
 				}
 				return len(args) == 7 && args[6] == amount
 			}

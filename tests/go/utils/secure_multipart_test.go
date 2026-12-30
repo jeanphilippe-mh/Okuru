@@ -67,7 +67,8 @@ func TestSecureMultipartStoresOnlyCiphertext(t *testing.T) {
 	if err != nil || len(files) != 2 {
 		t.Fatalf("staging files: %v %v", files, err)
 	}
-	staged, err := os.ReadFile(form.Files[0].path)
+	stagedPath := filepath.Join(form.stage.Path, form.Files[0].name)
+	staged, err := os.ReadFile(stagedPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +78,7 @@ func TestSecureMultipartStoresOnlyCiphertext(t *testing.T) {
 	if bytes.Contains(staged, payload[:100]) || bytes.Contains(staged, []byte("secret-name.txt")) {
 		t.Fatal("plaintext leaked to staging")
 	}
-	info, err := os.Stat(form.Files[0].path)
+	info, err := os.Stat(stagedPath)
 	if err != nil || info.Mode().Perm() != 0600 {
 		t.Fatalf("permissions: %v %v", info, err)
 	}
@@ -117,7 +118,7 @@ func TestSecureMultipartCloseRequiresReadersToClose(t *testing.T) {
 		_ = reader.Close()
 		t.Fatal("closed multipart form while reader was open")
 	}
-	if _, err := os.Stat(form.Files[0].path); err != nil {
+	if _, err := os.Stat(filepath.Join(form.stage.Path, form.Files[0].name)); err != nil {
 		_ = reader.Close()
 		t.Fatalf("staging was mutated before reader closed: %v", err)
 	}

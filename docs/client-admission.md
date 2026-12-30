@@ -1,6 +1,6 @@
 # Client admission primitives
 
-The admission helpers provide address buckets and Redis-backed, fixed-window counters to the routes that enforce upload, archive and secret-creation limits.
+The admission helpers provide address buckets, Redis-backed fixed-window counters and gradually replenished global limits for file and text-secret creation.
 
 When `OKURU_TRUSTED_PROXY_CIDRS` is unset or empty, client-provided forwarding headers are ignored. The distributed `.env.dist` configures `127.0.0.1/32` for a local reverse proxy; remove or change that value if it does not match your deployment. List only reverse proxies known to overwrite or append the actual client's address to `X-Forwarded-For`. Use explicit `/32` or `/128` proxy addresses, never untrusted client ranges. Validate the deployed proxy's forwarding behavior before enabling trust: a trusted proxy that forwards an unmodified header makes its value forgeable. Malformed configuration and forwarded chains fail closed. IPv6 client addresses are grouped by `/64` for admission; logs retain the validated full address.
 
@@ -31,9 +31,15 @@ If Apache actually connects over IPv6 loopback, `::1/128` must be considered sep
 
 Enabling this variable changes **both** the client address recorded in the request/action logs and the identity used for upload and rate-limit admission. Validate the effect on client and shared budgets before production use. Check at least one request from a known external IPv4 client and, where applicable, IPv6; compare `client_ip` with the independently known egress address while `peer_ip` remains the Apache address and `client_ip_source` is `forwarded`. Repeat with a deliberately forged inbound `X-Forwarded-For` header: the logged client must still be the actual test client's address, not the injected value. Avoid sending tokens or secrets during this test. A VPN, NAT, network relay or upstream gateway may legitimately mean the observed IP differs from a user's device address.
 
-Without independently trusted forwarding, a loopback, private, link-local or carrier-grade NAT identity may represent multiple visitors. The admission helper therefore uses its global budget instead of imposing a smaller per-visitor budget on the whole group. This does not provide fairness between those visitors or prevent a distributed attack from exhausting a global budget.
+Without independently trusted forwarding, a loopback, private, link-local or carrier-grade NAT identity may represent multiple visitors. File and text-secret creation therefore apply only the replenishing global limit to those requests. Neither treating a proxy as a shared identity nor replenishing a global budget ensures fairness between visitors.
 
-Counters use the configured Redis database and prefix. They expire after their window; an atomic per-client and global check bounds accepted admissions and the number of newly created identity keys. A SHA-256 digest rather than a raw address is used in the key. This is pseudonymisation, not anonymity: an IPv4 address may be guessed from its hash. Redis errors fail admission closed. Processes must share the same Redis database and prefix for their counters to coordinate.
+Fixed-window counters expire after their window. Global creation limits replenish against Redis server time and their state expires once the burst is fully replenished. Both use the configured Redis database and prefix. Atomic admission bounds accepted creations and growth of per-client counter keys. A SHA-256 digest rather than a raw address is used in the key. This is pseudonymisation, not anonymity: an IPv4 address may be guessed from its hash. Redis errors fail admission closed.
+
+## Creation budget rollout
+
+Configure the same burst and refill settings on all workers sharing a Redis database and prefix. Before changing versions or these settings, drain in-flight creations and stop old writers, then start the workers with consistent values. Old and new application versions use separate global state, so mixed versions would not enforce one shared allowance. Leave the old global keys to expire. Do not clear existing share records or per-client counters.
+
+A restricted Redis ACL must permit the configured key prefix and the commands used by the limiter, including `TIME`, `GET`, `SET`, `PTTL` and rollback `DEL` through the Lua script. File creation also uses `HMGET` and `HSET` for prepared sessions. Monitor HTTP 429 responses and Redis availability alongside disk and key-count capacity. See [file creation admission](file-creation-admission.md) and [Redis capacity for secret creation](redis-capacity.md).
 
 ## Security observations
 

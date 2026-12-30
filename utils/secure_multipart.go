@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"sync"
 
 	"filippo.io/age"
@@ -21,7 +20,7 @@ import (
 type SecureMultipartFile struct {
 	Filename string
 	Size     int64
-	path     string
+	name     string
 	identity *age.HybridIdentity
 	owner    *SecureMultipart
 }
@@ -39,11 +38,11 @@ func (f *SecureMultipartFile) Open() (io.ReadCloser, error) {
 			f.owner.releaseReader()
 		}
 	}()
-	guard, err := AcquireStoragePathGuard(filepath.Dir(f.path))
+	guard, err := AcquireStoragePathGuard(f.owner.stage.Path)
 	if err != nil {
 		return nil, err
 	}
-	in, err := OpenStorageArchive(f.path)
+	in, err := openStorageFileAt(f.owner.stageRoot, guard, f.name)
 	if err != nil {
 		_ = guard.Close()
 		return nil, err
@@ -90,9 +89,11 @@ type SecureMultipart struct {
 	Files          []*SecureMultipartFile
 	DirectMetadata *DirectFileMetadata
 	stage          *LockedStagingDir
+	stageRoot      *os.Root
 	mu             sync.Mutex
 	readers        int
 	closed         bool
+	closeErr       error
 }
 
 func (f *SecureMultipart) Close() error {
@@ -102,24 +103,25 @@ func (f *SecureMultipart) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.closed {
-		return nil
+		return f.closeErr
 	}
 	if f.readers != 0 {
 		return errors.New("Multipart readers are still open")
 	}
-	if f.stage != nil {
-		if err := f.stage.Close(); err != nil {
-			return err
-		}
-	}
 	f.closed = true
-	return nil
+	if f.stageRoot != nil {
+		f.closeErr = f.stageRoot.Close()
+	}
+	if f.stage != nil {
+		f.closeErr = errors.Join(f.closeErr, f.stage.Close())
+	}
+	return f.closeErr
 }
 
 func (f *SecureMultipart) acquireReader() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.closed {
+	if f.closed || f.stageRoot == nil {
 		return errors.New("Multipart form is closed")
 	}
 	f.readers++
@@ -316,9 +318,13 @@ func parseSecureMultipart(r *http.Request, storageDir string, maxFileBytes int64
 			if err != nil {
 				return nil, ErrSecureMultipart
 			}
+			form.stageRoot, err = os.OpenRoot(form.stage.Path)
+			if err != nil {
+				return nil, ErrSecureMultipart
+			}
 		}
-		path := filepath.Join(form.stage.Path, fmt.Sprintf("%03d.age", len(form.Files)))
-		out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		stagedName := fmt.Sprintf("%03d.age", len(form.Files))
+		out, err := form.stageRoot.OpenFile(stagedName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if err != nil {
 			return nil, ErrSecureMultipart
 		}
@@ -355,7 +361,7 @@ func parseSecureMultipart(r *http.Request, storageDir string, maxFileBytes int64
 			return nil, errors.Join(ErrSecureMultipart, err)
 		}
 		total += n
-		form.Files = append(form.Files, &SecureMultipartFile{Filename: filename, Size: n, path: path, identity: identity, owner: form})
+		form.Files = append(form.Files, &SecureMultipartFile{Filename: filename, Size: n, name: stagedName, identity: identity, owner: form})
 	}
 	if direct {
 		if directBody.readErr != nil {

@@ -35,14 +35,25 @@ func TestUploadSessionMultipartRetriedAfterInterruption(t *testing.T) {
 	if s.Total != -1 {
 		t.Fatalf("unsent multipart reported total %d", s.Total)
 	}
+	key, _ := UploadSessionRedisKeys(id)
+	originalDeadline := time.Now().Add(time.Minute).UnixMilli()
+	if _, err := c.Do("HSET", key, "until", originalDeadline); err != nil {
+		t.Fatal(err)
+	}
 	if err := BeginMultipartAttempt(ctx, id, bearer, 128); err != nil {
 		t.Fatal(err)
+	}
+	if next, err := redis.Int64(c.Do("HGET", key, "until")); err != nil || next != originalDeadline {
+		t.Fatalf("Starting a multipart attempt changed the idle deadline: %d, %v", next, err)
 	}
 	if err := BeginMultipartAttempt(ctx, id, bearer, 128); err != uploadSessionError("busy") {
 		t.Fatal(err)
 	}
 	if err := SetMultipartProgress(ctx, id, bearer, 40); err != nil {
 		t.Fatal(err)
+	}
+	if next, err := redis.Int64(c.Do("HGET", key, "until")); err != nil || next <= originalDeadline {
+		t.Fatalf("Transfer progress did not extend the active attempt: %d, %v", next, err)
 	}
 	if err := SetMultipartProgress(ctx, id, bearer, 30); err != nil {
 		t.Fatal(err)
@@ -54,6 +65,9 @@ func TestUploadSessionMultipartRetriedAfterInterruption(t *testing.T) {
 	if err := ResetUploadAttempt(ctx, id, bearer); err != nil {
 		t.Fatal(err)
 	}
+	if next, err := redis.Int64(c.Do("HGET", key, "until")); err != nil || next != originalDeadline {
+		t.Fatalf("Failed multipart attempt kept its extended deadline: %d, %v", next, err)
+	}
 	if err := BeginMultipartAttempt(ctx, id, bearer, -1); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +75,6 @@ func TestUploadSessionMultipartRetriedAfterInterruption(t *testing.T) {
 	if err != nil || watch.Bytes != 0 || watch.Total != -1 {
 		t.Fatal(watch, err)
 	}
-	key, _ := UploadSessionRedisKeys(id)
 	before, err := redis.Int64(c.Do("HGET", key, "until"))
 	if err != nil {
 		t.Fatal(err)
@@ -118,8 +131,8 @@ func TestUploadSessionSlotAndRedisBudgets(t *testing.T) {
 		ids = append(ids, id)
 		keys = append(keys, token)
 	}
-	if _, _, err := PrepareFileUploadSession(ctx, r, uuid.NewString(), newUploadSecret(), m); err != uploadSessionError("capacity") {
-		t.Fatalf("global active limit: %v", err)
+	if _, _, err := PrepareFileUploadSession(ctx, r, uuid.NewString(), newUploadSecret(), m); err != nil {
+		t.Fatalf("Idle manifests consumed the four shared transfer slots: %v", err)
 	}
 	if err := AbortFileUploadSession(ctx, ids[0], keys[0]); err != nil {
 		t.Fatal(err)

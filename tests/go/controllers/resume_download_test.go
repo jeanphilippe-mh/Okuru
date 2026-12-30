@@ -206,6 +206,9 @@ func TestDownloadRedirectRequiresCookieAndAllowsOneInitialGET(t *testing.T) {
 		t.Fatal(err)
 	}
 	cookie := authorizedDownload(t, token, post)
+	if got, want := post.Header().Get("Location"), "/file/dl-"+id+"/download/"+downloadSessionDigest(cookie.Value); got != want {
+		t.Fatal("ZIP redirect must contain only the file ID and session selector")
+	}
 	req := httptest.NewRequest(http.MethodGet, post.Header().Get("Location"), nil)
 	rec := httptest.NewRecorder()
 	if err := downloadRequest(e, rec, req); rec.Code != http.StatusNotFound {
@@ -236,6 +239,32 @@ func TestDownloadRedirectRequiresCookieAndAllowsOneInitialGET(t *testing.T) {
 	views, err := redis.Int(conn.Do("HGET", fileKey, "views_count"))
 	if err != nil || views != 1 {
 		t.Fatalf("POST plus GET requests used %d views: %v", views, err)
+	}
+}
+
+func TestExistingZIPURLKeepsItsOriginalSession(t *testing.T) {
+	conn := configureCompatibilityRedis(t)
+	e, token, _, plain := resumeFixture(t, conn, u.ArchiveFormatAgeHybrid, false)
+	post, err := postDownload(t, e, token, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cookie := authorizedDownload(t, token, post)
+	id, _, err := u.ParseToken(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selector := downloadSessionDigest(cookie.Value)
+	key := u.REDIS_PREFIX + "download_session_" + id + "_" + selector
+	// Legacy v3 sessions were authenticated with the old share-bearing URL.
+	if _, err := conn.Do("HDEL", key, "parent_token"); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, legacyDownloadSharePath(token)+"/download/"+selector, nil)
+	req.AddCookie(cookie)
+	response := httptest.NewRecorder()
+	if err := downloadRequest(e, response, req); err != nil || response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), plain) {
+		t.Fatalf("legacy ZIP session returned %d: %v", response.Code, err)
 	}
 }
 
@@ -460,7 +489,7 @@ func (c *downloadHandoffTestConn) DoContext(ctx context.Context, command string,
 
 func (c *downloadHandoffTestConn) observePreview(command string, args []any, err error) {
 	if err == nil && (command == "EVALSHA" || command == "EVAL") &&
-		(len(args) == 6 || len(args) == 7) && args[3] == c.sessionKey && args[5] == 32 && c.previewReads.Add(1) == 2 {
+		len(args) == 8 && args[3] == c.sessionKey && args[5] == 32 && args[7] == true && c.previewReads.Add(1) == 2 {
 		c.rechecking <- struct{}{}
 	}
 }
@@ -1185,7 +1214,7 @@ func TestDownloadCookiePathNormalizesEquivalentFileKeys(t *testing.T) {
 	encoded := base64.RawURLEncoding.EncodeToString(key)
 	segment := "dl-" + id + "-" + encoded
 	for _, value := range []string{base64.URLEncoding.EncodeToString(key), base64.StdEncoding.EncodeToString(key), hex.EncodeToString(key)} {
-		if downloadSharePath(id+u.TOKEN_SEPARATOR+value) != "/file/"+segment {
+		if legacyDownloadSharePath(id+u.TOKEN_SEPARATOR+value) != "/file/"+segment {
 			t.Fatal("equivalent file keys selected different cookie paths")
 		}
 	}
@@ -1209,7 +1238,7 @@ func TestDownloadPathWithCustomTokenSeparator(t *testing.T) {
 	for _, separator := range []string{"_", "__", "="} {
 		u.TOKEN_SEPARATOR = separator
 		source := id + separator + hex.EncodeToString(key)
-		if downloadSharePath(source) != "/file/"+segment || downloadShareToken(segment) != id+separator+encoded {
+		if legacyDownloadSharePath(source) != "/file/"+segment || downloadShareToken(segment) != id+separator+encoded {
 			t.Errorf("could not recover canonical ZIP path with separator %q", separator)
 		}
 		if _, _, err := u.ParseToken(id + separator + "key" + separator + "extra"); err == nil {

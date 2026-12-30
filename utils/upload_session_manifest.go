@@ -46,7 +46,7 @@ func UploadSessionHTTPError(err error) (int, string) {
 		return http.StatusServiceUnavailable, "unavailable"
 	}
 	switch code {
-	case "invalid_manifest", "invalid_id", "invalid_request":
+	case "invalid_manifest", "invalid_id", "invalid_request", "chunk_too_small":
 		return 400, string(code)
 	case "not_found":
 		return 404, string(code)

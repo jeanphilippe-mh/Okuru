@@ -131,6 +131,40 @@ func TestLogSupervisorAppendsAndPreservesWorkerExitStatus(t *testing.T) {
 	assertNoForgedAction(t, journal.String())
 }
 
+func TestLogSupervisorBoundsFileAndKeepsItsInode(t *testing.T) {
+	binary, args := supervisorTestCommand(t, "exit")
+	path := filepath.Join(t.TempDir(), "okuru.log")
+	if err := os.WriteFile(path, []byte("old record\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, maxSupervisorLogBytes); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var journal bytes.Buffer
+	code, err := RunLogSupervisor(binary, args, path, &journal)
+	if err != nil || code != 7 {
+		t.Fatalf("supervisor exit = %d, %v; want 7", code, err)
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) || after.Mode().Perm() != 0600 || after.Size() > maxSupervisorLogBytes {
+		t.Fatalf("rotation changed the file identity or permissions, or exceeded the size cap: %v", after)
+	}
+	file, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stripLogFileColors(string(file)) != journal.String() {
+		t.Fatal("rolling the file split a record or lost a current journal record")
+	}
+}
+
 func TestLogSupervisorForwardsSignalAndDrainsFinalOutput(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix signal forwarding is tested on Unix")
@@ -222,6 +256,46 @@ func TestLogSupervisorStopsWorkerWhenLogFileFails(t *testing.T) {
 	output := journal.String()
 	if strings.Count(output, `"event":"logging.supervisor_failure"`) != 1 || !strings.Contains(output, `"operation":"write_log"`) || !strings.Contains(output, `"reason_class":"other"`) || strings.Contains(output, writeErr.Error()) {
 		t.Fatalf("missing, duplicated or unsafe supervisor alert: %s", output)
+	}
+}
+
+func TestLogSupervisorPreservesWorkerWhenFileIsAtCapacity(t *testing.T) {
+	for _, diskErr := range []error{syscall.ENOSPC, syscall.EDQUOT} {
+		t.Run(diskErr.Error(), func(t *testing.T) {
+			binary, args := supervisorTestCommand(t, "exit")
+			var journal bytes.Buffer
+			code, err := runLogSupervisor(binary, args, failingSupervisorWriter{err: diskErr}, &journal, nil)
+			if err != nil || code != 7 {
+				t.Fatalf("supervisor exit = %d, %v; want 7", code, err)
+			}
+			output := journal.String()
+			if strings.Count(output, `"event":"logging.file_sink_degraded"`) != 1 ||
+				!strings.Contains(output, `"reason_class":"disk_full"`) ||
+				!strings.Contains(output, `"event":"worker.started"`) {
+				t.Fatalf("journal missed the file warning or worker record: %s", output)
+			}
+			assertNoForgedAction(t, output)
+		})
+	}
+}
+
+func TestLogSupervisorResumesFileWritesAfterBackoff(t *testing.T) {
+	var file, journal bytes.Buffer
+	sink := supervisorSink{
+		file: failingSupervisorWriter{err: syscall.ENOSPC}, journal: &journal,
+		failures: make(chan error, 2),
+	}
+	_, _ = sink.Write([]byte("journal only\n"))
+	sink.file = &file
+	_, _ = sink.Write([]byte("also journal only\n"))
+	if file.Len() != 0 || !sink.fileRetry.After(time.Now()) {
+		t.Fatal("file writer was retried before its backoff elapsed")
+	}
+	sink.fileRetry = time.Now().Add(-time.Second)
+	_, _ = sink.Write([]byte("both destinations\n"))
+	if file.String() != "both destinations\n" || !sink.fileRetry.IsZero() || len(sink.failures) != 0 ||
+		!strings.Contains(journal.String(), "journal only\nalso journal only\nboth destinations\n") {
+		t.Fatal("file or journal did not resume normal delivery")
 	}
 }
 

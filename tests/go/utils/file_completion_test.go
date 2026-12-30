@@ -2,7 +2,9 @@ package utils
 
 import (
 	"context"
+	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -10,6 +12,50 @@ import (
 	"github.com/google/uuid"
 	"github.com/jeanphilippe-mh/Okuru/models"
 )
+
+func TestDownloadCapacityRefusalRestoresTheReservedView(t *testing.T) {
+	admin := cleanupTest(t)
+	link, httpErr := SetFile(archiveTestIdentity(t), 60, 2, false, false, "", ArchiveFormatAgeHybrid)
+	if httpErr != nil {
+		t.Fatal(httpErr)
+	}
+	count, err := redis.Int64(admin.Do("DBSIZE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OKURU_REDIS_SECRET_MAX_KEYS", strconv.FormatInt(count, 10))
+	file := &models.File{FileKey: link}
+	claim, httpErr := ClaimFileDownload(file)
+	if httpErr != nil {
+		t.Fatal(httpErr)
+	}
+	t.Cleanup(func() { _ = ReleaseFileDownloadClaim(claim) })
+	etag := "\"" + strings.Repeat("a", 64) + "\""
+	if cookie, _, err := CreateClaimedDownloadSession(file, "fixture-secret", 10, claim, etag); cookie != "" || !errors.Is(err, ErrRedisSecretCapacity) {
+		t.Fatalf("Claimed download admitted at capacity: %v", err)
+	}
+	if _, _, err := CreateDownloadSession(file, "fixture-secret", 10); !errors.Is(err, ErrRedisSecretCapacity) {
+		t.Fatalf("Legacy download constructor did not enforce capacity: %v", err)
+	}
+	if err := ReleaseFileDownloadClaim(claim); err != nil {
+		t.Fatal(err)
+	}
+	if httpErr := GetFile(file); httpErr != nil || file.Views != 2 {
+		t.Fatalf("The existing share lost a view: views=%d, error=%v", file.Views, httpErr)
+	}
+	if n, err := redis.Int64(admin.Do("DBSIZE")); err != nil || n != count {
+		t.Fatalf("A download record was added at capacity: count=%d, error=%v", n, err)
+	}
+	t.Setenv("OKURU_REDIS_SECRET_MAX_KEYS", strconv.FormatInt(count+1, 10))
+	retry, httpErr := ClaimFileDownload(file)
+	if httpErr != nil {
+		t.Fatal(httpErr)
+	}
+	t.Cleanup(func() { _ = ReleaseFileDownloadClaim(retry) })
+	if cookie, _, err := CreateClaimedDownloadSession(file, "fixture-secret", 10, retry, etag); cookie == "" || err != nil {
+		t.Fatalf("Download was unavailable once capacity returned: %v", err)
+	}
+}
 
 func startClaimForCompletionTest(t *testing.T, file *models.File, claim *FileDownloadClaim, etag string) (string, *DownloadSession) {
 	t.Helper()

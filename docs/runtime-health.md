@@ -9,7 +9,7 @@ Okuru exposes two health endpoints on its HTTPS listener. Each accepts GET and H
 
 ## Redis and startup recovery
 
-The worker listens even if Redis is offline at startup. It probes the application Redis database immediately and every five seconds with a two-second deadline. It sends PING, then verifies a write, read and deletion on a new, randomly named key under `<REDIS_PREFIX>runtime_health_*`. The Lua script uses SET NX so it cannot overwrite an existing key. It gives the key a ten-second expiry before reading it. Redis ACLs for the application account must allow PING, EVAL, SET, GET and DEL on the appropriate keys in addition to the application's existing permissions.
+The worker listens even if Redis is offline at startup. It probes the application Redis database immediately and every five seconds with a two-second deadline. The probe uses one dedicated connection with the application's Redis transport and credentials, independent of the request pool. It sends PING, then verifies a write, read and deletion on a new, randomly named key under `<REDIS_PREFIX>runtime_health_*`. The Lua script uses SET NX so it cannot overwrite an existing key. It gives the key a ten-second expiry before reading it. Redis ACLs for the application account must allow PING, EVAL, SET, GET and DEL on the appropriate keys in addition to the application's existing permissions.
 
 A failed probe closes admission as soon as its result is known. The last success also expires after fifteen seconds if the monitor stops updating. New application requests receive HTTP 503 with `Retry-After: 5`. Health checks read the most recent result in memory. Polling the HTTP endpoints adds no Redis commands.
 

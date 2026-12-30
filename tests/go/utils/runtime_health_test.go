@@ -124,8 +124,16 @@ func TestRuntimeHealthProbeTransitionsAndCancellation(t *testing.T) {
 
 // Use real Redigo connections over in-memory streams so a disconnect and
 // subsequent reconnect exercise the same pool and RESP PING as production.
-func TestRuntimeHealthReconnectsUsingApplicationPool(t *testing.T) {
+func TestRuntimeHealthReconnectsUsingDedicatedPool(t *testing.T) {
 	poolTestConfig(t)
+	requestPool := NewPool()
+	requestPool.MaxActive = 1
+	requestPool.DialContext = func(context.Context) (redis.Conn, error) { return &fakePoolConn{}, nil }
+	request := requestPool.Get()
+	defer request.Close()
+	if request.Err() != nil || requestPool.Stats().ActiveCount != 1 {
+		t.Fatal("could not occupy request pool")
+	}
 	type reply struct{ cmd, resp string }
 	replies := make(chan reply, 7)
 	for _, op := range []reply{
@@ -159,9 +167,11 @@ func TestRuntimeHealthReconnectsUsingApplicationPool(t *testing.T) {
 		}()
 		return redis.NewConn(client, time.Second, time.Second), nil
 	}
+	healthPool := newRedisHealthPool()
+	defer healthPool.Close()
 	for i, want := range []bool{true, false, false, true} {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		actual := probeApplicationRedis(ctx)
+		actual := probeApplicationRedis(ctx, healthPool)
 		cancel()
 		if actual != want {
 			t.Fatalf("probe %d: got %t, want %t", i, actual, want)

@@ -14,6 +14,48 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestSyncPublicationDirRequiresOpenHandle(t *testing.T) {
+	dir, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncPublicationDir(dir); err == nil {
+		t.Fatal("sync reopened a publication directory after its handle was closed")
+	}
+}
+
+func TestPasswordlessPublicationBudgetsFileAndMissingIndex(t *testing.T) {
+	admin := admissionTestRedis(t)
+	id, fileID := uuid.NewString(), uuid.NewString()
+	session, index := UploadSessionRedisKeys(id)
+	file := REDIS_PREFIX + "file_" + fileID
+	t.Cleanup(func() { _, _ = admin.Do("DEL", session, index, file) })
+	if _, err := admin.Do("HSET", session, "state", "finalizing", "publication_id", fileID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Do("EXPIRE", session, 120); err != nil {
+		t.Fatal(err)
+	}
+	count, err := redis.Int64(admin.Do("DBSIZE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := redis.Args{}.Add(session, index, file, REDIS_PREFIX, id, fileID, 60, 1, "0",
+		ArchiveFormatAgeHybrid, "sealed-file", "", "", "sealed-result", "digest")
+	if code, err := redis.Int(commitUploadPublication.Do(admin, args.Add(count+1)...)); err != nil || code != -3 {
+		t.Fatalf("Publication reserved only the file record: code=%d, error=%v", code, err)
+	}
+	if n, err := redis.Int(admin.Do("EXISTS", file, index)); err != nil || n != 0 {
+		t.Fatalf("Refused publication left records: count=%d, error=%v", n, err)
+	}
+	if code, err := redis.Int(commitUploadPublication.Do(admin, args.Add(count+2)...)); err != nil || code != 1 {
+		t.Fatalf("Publication could not use the exact available budget: code=%d, error=%v", code, err)
+	}
+}
+
 func TestPreparedPublicationRollsBackOnRedisWriteFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name, command string
