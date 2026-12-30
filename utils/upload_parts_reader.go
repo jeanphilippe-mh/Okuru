@@ -73,7 +73,7 @@ func (r *uploadPartsReader) open() error {
 	}
 	p := r.parts[0]
 	r.parts = r.parts[1:]
-	f, err := openStagedUploadPart(r.root, r.guard, p.name)
+	f, err := openStorageFileAt(r.root, r.guard, p.name)
 	if err != nil {
 		return err
 	}

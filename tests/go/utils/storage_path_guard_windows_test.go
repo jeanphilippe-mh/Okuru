@@ -62,7 +62,7 @@ func TestWindowsArchiveOpenRejectsReparseLeaf(t *testing.T) {
 	if err := os.WriteFile(regular, []byte("expected"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	f, err := OpenStorageArchive(regular)
+	f, err := OpenStorageArchive(root, filepath.Base(regular))
 	if err != nil {
 		t.Fatalf("regular archive refused: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestWindowsArchiveOpenRejectsReparseLeaf(t *testing.T) {
 	if err := os.Symlink(outside, link); err != nil {
 		t.Skipf("Windows symlink creation unavailable; run with Developer Mode or sufficient privilege: %v", err)
 	}
-	f, err = OpenStorageArchive(link)
+	f, err = OpenStorageArchive(root, filepath.Base(link))
 	if err == nil {
 		_ = f.Close()
 		t.Fatal("archive reparse point was accepted")

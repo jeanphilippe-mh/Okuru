@@ -10,7 +10,6 @@ import (
 	"mime"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -140,7 +139,7 @@ func openDownloadArchive(c *echo.Context, f *File, secret, name string) (*downlo
 	if !ValidFileArchiveFormat(f.ArchiveFormat, f.PasswordProvided) {
 		return nil, errors.New("Invalid archive metadata")
 	}
-	file, err := OpenStorageArchive(filepath.Join(FILEFOLDER, name))
+	file, err := OpenStorageArchive(FILEFOLDER, name)
 	if err != nil {
 		return nil, err
 	}

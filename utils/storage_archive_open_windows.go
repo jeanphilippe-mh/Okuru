@@ -5,7 +5,6 @@ package utils
 import (
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"unsafe"
 
@@ -14,22 +13,17 @@ import (
 
 // OpenStorageArchive opens the final object without following a reparse point.
 // Callers that perform additional path operations must retain their own guard.
-func OpenStorageArchive(path string) (*os.File, error) {
-	guard, err := AcquireStoragePathGuard(filepath.Dir(path))
+func OpenStorageArchive(directory, name string) (*os.File, error) {
+	guard, err := AcquireStoragePathGuard(directory)
 	if err != nil {
 		return nil, err
 	}
 	defer guard.Close()
-	return openGuardedStorageArchive(guard, filepath.Base(path), path)
+	return openStorageFileAt(nil, guard, name)
 }
 
-// The upload session already owns the directory guard. Open just the leaf
-// relative to its handle, without resolving the staging path again.
-func openStagedUploadPart(_ *os.Root, guard *StoragePathGuard, name string) (*os.File, error) {
-	return openGuardedStorageArchive(guard, name, name)
-}
-
-func openGuardedStorageArchive(guard *StoragePathGuard, base, label string) (*os.File, error) {
+// Open the leaf relative to the retained Windows directory handle.
+func openStorageFileAt(_ *os.Root, guard *StoragePathGuard, name string) (*os.File, error) {
 	if guard == nil {
 		return nil, os.ErrInvalid
 	}
@@ -38,16 +32,16 @@ func openGuardedStorageArchive(guard *StoragePathGuard, base, label string) (*os
 	if guard.closed || len(guard.handles) == 0 {
 		return nil, os.ErrClosed
 	}
-	if !safeWindowsPathComponent(base) || strings.ContainsAny(base, `:\/`) {
+	if !safeWindowsPathComponent(name) || strings.ContainsAny(name, `:\/`) {
 		return nil, errors.New("Invalid archive name")
 	}
-	name, err := windows.NewNTUnicodeString(base)
+	leaf, err := windows.NewNTUnicodeString(name)
 	if err != nil {
 		return nil, err
 	}
 	attributes := windows.OBJECT_ATTRIBUTES{
 		RootDirectory: guard.handles[len(guard.handles)-1],
-		ObjectName:    name,
+		ObjectName:    leaf,
 		Attributes:    windows.OBJ_CASE_INSENSITIVE | windows.OBJ_DONT_REPARSE,
 	}
 	attributes.Length = uint32(unsafe.Sizeof(attributes))
@@ -66,5 +60,5 @@ func openGuardedStorageArchive(guard *StoragePathGuard, base, label string) (*os
 		_ = windows.CloseHandle(h)
 		return nil, errors.New("Archive is not a regular non-reparse file")
 	}
-	return os.NewFile(uintptr(h), label), nil
+	return os.NewFile(uintptr(h), name), nil
 }

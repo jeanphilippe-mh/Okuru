@@ -2,12 +2,48 @@ package utils
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
 )
+
+func TestOpenStorageArchiveAcceptsOnlyRegularLeafFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("covered by the Windows archive guard test")
+	}
+	root := t.TempDir()
+	const leaf = "fixture.zip"
+	const content = "regular archive fixture"
+	if err := os.WriteFile(filepath.Join(root, leaf), []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := OpenStorageArchive(root, leaf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(file)
+	if closeErr := file.Close(); err != nil || closeErr != nil || string(got) != content {
+		t.Fatalf("regular file read %q, read error %v, close error %v", got, err, closeErr)
+	}
+	if err := os.Mkdir(filepath.Join(root, "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "nested", leaf), []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(leaf, filepath.Join(root, "alias.zip")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"alias.zip", "nested", filepath.Join("nested", leaf)} {
+		if file, err := OpenStorageArchive(root, name); err == nil {
+			_ = file.Close()
+			t.Errorf("opened a non-regular or non-leaf archive %q", name)
+		}
+	}
+}
 
 func TestRuntimeStorageCapacityAndMountRecovery(t *testing.T) {
 	parent := t.TempDir()
@@ -163,7 +199,15 @@ func TestRuntimeStorageCleanupRejectsReplacement(t *testing.T) {
 	}
 	writeOld()
 	for name, f := range map[string]func() error{
-		"recovery":  func() error { return InitializeArchiveDirectory(FILEFOLDER) },
+		"recovery": func() error { return InitializeArchiveDirectory(FILEFOLDER) },
+		"open": func() error {
+			archive, err := OpenStorageArchive(FILEFOLDER, id+".zip")
+			if err != nil {
+				return err
+			}
+			_ = archive.Close()
+			return nil
+		},
 		"retention": func() error { return enforceArchiveRetention(context.Background(), time.Now()) },
 		"expiry":    func() error { return removeExpiredArchive(nil, id) },
 		"delete":    func() error { return CleanFile(id) },
